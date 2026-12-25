@@ -1,0 +1,3688 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexVPN — Minimalist Compact VPN Prototype</title>
+  <style>
+    /* =====================================================================
+       DESIGN TOKENS — "Obsidian Signal & Jade Pulse" / Tactile Swiss Utility
+       ===================================================================== */
+    :root {
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      --r-xs: 6px;
+      --r-sm: 8px;
+      --r-md: 12px;
+      --r-lg: 16px;
+      --r-xl: 22px;
+      --r-pill: 9999px;
+
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    [data-theme="dark"] {
+      --canvas-bg: #07080A;
+      --canvas-dot: rgba(255, 255, 255, 0.045);
+      --shell-bg: #0E1013;
+      --shell-border: rgba(255, 255, 255, 0.09);
+      --shell-shadow: 0 28px 70px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+
+      --surface: #15181C;
+      --surface-hover: #1B1F25;
+      --surface-muted: #1E2229;
+      --surface-inset: #0A0C0E;
+
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+
+      --text: #F3F5F7;
+      --text-secondary: #A6B0BC;
+      --text-muted: #6C7684;
+
+      --accent: #2EE59D;
+      --accent-dim: rgba(46, 229, 157, 0.13);
+      --accent-glow: rgba(46, 229, 157, 0.28);
+      --accent-ink: #071911;
+
+      --warn: #F4B852;
+      --warn-dim: rgba(244, 184, 82, 0.14);
+      --danger: #F06482;
+      --danger-dim: rgba(240, 100, 130, 0.14);
+      --info: #62C2F5;
+      --info-dim: rgba(98, 194, 245, 0.14);
+
+      --btn-primary-bg: #F3F5F7;
+      --btn-primary-text: #0D0F12;
+      --btn-primary-hover: #FFFFFF;
+
+      --orb-idle-bg: radial-gradient(circle at 32% 28%, #232830, #13161A 72%);
+      --orb-idle-ring: rgba(255, 255, 255, 0.1);
+      --orb-conn-bg: radial-gradient(circle at 32% 28%, #4FF4B2, #18B879 72%);
+      --orb-warn-bg: radial-gradient(circle at 32% 28%, #F8CA74, #D98F1E 72%);
+    }
+
+    [data-theme="light"] {
+      --canvas-bg: #EAECEF;
+      --canvas-dot: rgba(17, 19, 23, 0.06);
+      --shell-bg: #FFFFFF;
+      --shell-border: rgba(17, 19, 23, 0.09);
+      --shell-shadow: 0 24px 60px rgba(15, 23, 42, 0.12), 0 2px 10px rgba(15, 23, 42, 0.05);
+
+      --surface: #F6F7F9;
+      --surface-hover: #EEF0F4;
+      --surface-muted: #E9ECF0;
+      --surface-inset: #F1F3F6;
+
+      --border: #E4E7EC;
+      --border-strong: #C9CFD9;
+
+      --text: #111317;
+      --text-secondary: #4D5665;
+      --text-muted: #7F8896;
+
+      --accent: #0E9F6E;
+      --accent-dim: rgba(14, 159, 110, 0.11);
+      --accent-glow: rgba(14, 159, 110, 0.24);
+      --accent-ink: #FFFFFF;
+
+      --warn: #C67A0A;
+      --warn-dim: rgba(198, 122, 10, 0.12);
+      --danger: #D63D5E;
+      --danger-dim: rgba(214, 61, 94, 0.11);
+      --info: #1D7EC4;
+      --info-dim: rgba(29, 126, 196, 0.11);
+
+      --btn-primary-bg: #111317;
+      --btn-primary-text: #FFFFFF;
+      --btn-primary-hover: #252A33;
+
+      --orb-idle-bg: radial-gradient(circle at 32% 28%, #FFFFFF, #E9ECF1 78%);
+      --orb-idle-ring: rgba(17, 19, 23, 0.09);
+      --orb-conn-bg: radial-gradient(circle at 32% 28%, #25C98D, #0B8B5E 75%);
+      --orb-warn-bg: radial-gradient(circle at 32% 28%, #F4B852, #C67A0A 75%);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      height: 100%;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--text);
+      background-color: var(--canvas-bg);
+      background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+      background-size: 20px 20px;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.25s var(--ease-out), color 0.25s var(--ease-out);
+    }
+
+    button, input {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      border: none;
+      background: none;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* =====================================================================
+       PROTOTYPE STAGE & SUBTLE EXTERNAL CONTROLS
+       ===================================================================== */
+    .stage {
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 14px 12px 18px;
+      gap: 12px;
+    }
+
+    .proto-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: var(--r-pill);
+      background: var(--shell-bg);
+      border: 1px solid var(--border);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.14);
+      max-width: 100%;
+    }
+
+    .proto-label {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      padding: 0 6px;
+    }
+
+    .proto-sep {
+      width: 1px;
+      height: 14px;
+      background: var(--border);
+    }
+
+    .proto-btn {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      padding: 4px 9px;
+      border-radius: var(--r-pill);
+      transition: background 0.15s, color 0.15s;
+    }
+
+    .proto-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .proto-btn.active {
+      background: var(--surface-muted);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    /* =====================================================================
+       COMPACT VPN APP SHELL (404px tray-popover precision form factor)
+       ===================================================================== */
+    .app-shell {
+      position: relative;
+      width: 100%;
+      max-width: 404px;
+      height: 480px;
+      max-height: calc(100dvh - 88px);
+      min-height: min(360px, calc(100dvh - 88px));
+      background: var(--shell-bg);
+      border: 1px solid var(--shell-border);
+      border-radius: var(--r-xl);
+      box-shadow: var(--shell-shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: background-color 0.25s var(--ease-out), border-color 0.25s var(--ease-out);
+    }
+
+    @media (max-width: 460px) {
+      .stage {
+        padding: 8px 6px 10px;
+        gap: 8px;
+      }
+      .app-shell {
+        max-width: 100%;
+        height: min(480px, calc(100dvh - 100px));
+        max-height: calc(100dvh - 100px);
+        border-radius: 18px;
+      }
+    }
+
+    /* Ambient top glow reflecting tunnel state */
+    .shell-aura {
+      position: absolute;
+      top: -90px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 280px;
+      height: 180px;
+      border-radius: 50%;
+      pointer-events: none;
+      opacity: 0;
+      filter: blur(46px);
+      transition: opacity 0.55s var(--ease-out), background 0.55s var(--ease-out);
+      z-index: 0;
+    }
+
+    .app-shell[data-state="connected"] .shell-aura {
+      background: var(--accent);
+      opacity: 0.16;
+    }
+
+    .app-shell[data-state="connecting"] .shell-aura,
+    .app-shell[data-state="switching"] .shell-aura,
+    .app-shell[data-state="failover"] .shell-aura {
+      background: var(--warn);
+      opacity: 0.17;
+    }
+
+    /* =====================================================================
+       APP HEADER
+       ===================================================================== */
+    .app-header {
+      position: relative;
+      z-index: 2;
+      height: 52px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 7px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      transition: border-color 0.3s, background 0.3s;
+    }
+
+    .app-shell[data-state="connected"] .brand-mark {
+      border-color: var(--accent-glow);
+      background: var(--accent-dim);
+    }
+
+    .brand-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .header-status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: var(--r-pill);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      max-width: 140px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      transition: border-color 0.2s;
+    }
+
+    .status-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .status-dot.connected {
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    .status-dot.busy {
+      background: var(--warn);
+      animation: pulseDot 1.1s infinite ease-in-out;
+    }
+
+    .status-dot.danger {
+      background: var(--danger);
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.8); }
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: var(--r-sm);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      transition: background 0.15s, color 0.15s;
+    }
+
+    .icon-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .ghost-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 9px;
+      border-radius: var(--r-sm);
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+
+    .ghost-pill-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    /* =====================================================================
+       MAIN SCROLLABLE BODY & VIEWS
+       ===================================================================== */
+    .app-body {
+      position: relative;
+      z-index: 1;
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 16px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+
+    .app-body::-webkit-scrollbar {
+      width: 5px;
+    }
+    .app-body::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 99px;
+    }
+
+    .view {
+      display: none;
+      animation: viewIn 0.2s var(--ease-out);
+    }
+
+    .view.active {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    @keyframes viewIn {
+      from { opacity: 0; transform: translateY(5px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* =====================================================================
+       SHARED COMPONENTS (Cards, Segmented Controls, Switches, Badges)
+       ===================================================================== */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 12px 14px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: var(--r-pill);
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .badge-ok { background: var(--accent-dim); color: var(--accent); }
+    .badge-warn { background: var(--warn-dim); color: var(--warn); }
+    .badge-danger { background: var(--danger-dim); color: var(--danger); }
+    .badge-info { background: var(--info-dim); color: var(--info); }
+    .badge-muted { background: var(--surface-muted); color: var(--text-muted); }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 9px 14px;
+      border-radius: var(--r-sm);
+      background: var(--btn-primary-bg);
+      color: var(--btn-primary-text);
+      font-weight: 600;
+      font-size: 12.5px;
+      transition: background 0.15s, transform 0.1s;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--btn-primary-hover);
+    }
+
+    .btn-primary:active:not(:disabled) {
+      transform: scale(0.98);
+    }
+
+    .btn-accent {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: var(--r-sm);
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 600;
+      font-size: 12.5px;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+
+    .btn-accent:hover:not(:disabled) { opacity: 0.92; }
+    .btn-accent:active:not(:disabled) { transform: scale(0.98); }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: var(--r-sm);
+      background: var(--surface-muted);
+      color: var(--text);
+      border: 1px solid var(--border);
+      font-weight: 500;
+      font-size: 12px;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 11.5px;
+    }
+
+    .segmented {
+      display: flex;
+      padding: 3px;
+      border-radius: var(--r-sm);
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+
+    .seg-btn {
+      flex: 1;
+      padding: 5px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+      transition: background 0.15s, color 0.15s;
+      white-space: nowrap;
+      text-align: center;
+    }
+
+    .seg-btn:hover { color: var(--text-secondary); }
+
+    .seg-btn.active {
+      background: var(--surface-muted);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+    }
+
+    /* Toggle Switch */
+    .switch {
+      position: relative;
+      width: 36px;
+      height: 20px;
+      border-radius: var(--r-pill);
+      background: var(--surface-muted);
+      border: 1px solid var(--border-strong);
+      transition: background 0.2s, border-color 0.2s;
+      flex-shrink: 0;
+    }
+
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--text-secondary);
+      transition: transform 0.2s var(--ease-spring), background 0.2s;
+    }
+
+    .switch[aria-checked="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .switch[aria-checked="true"]::after {
+      transform: translateX(16px);
+      background: var(--accent-ink);
+    }
+
+    .switch:disabled {
+      opacity: 0.4;
+    }
+
+    .input-field {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: var(--r-sm);
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    .input-field:focus {
+      border-color: var(--border-strong);
+    }
+
+    .input-field::placeholder {
+      color: var(--text-muted);
+    }
+
+    /* =====================================================================
+       CONNECT TAB — SCULPTURAL ORB & MICRO-TELEMETRY
+       ===================================================================== */
+    .hero-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 14px 8px 10px;
+      position: relative;
+    }
+
+    .orb-wrap {
+      position: relative;
+      width: 152px;
+      height: 152px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 14px;
+    }
+
+    .orb-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 1px solid var(--orb-idle-ring);
+      transition: border-color 0.4s, transform 0.4s, opacity 0.4s;
+      pointer-events: none;
+    }
+
+    .orb-ring-2 {
+      inset: 12px;
+      border-style: dashed;
+      opacity: 0.6;
+    }
+
+    .app-shell[data-state="connected"] .orb-ring-1 {
+      border-color: var(--accent-glow);
+      animation: breatheRing 3.2s infinite ease-in-out;
+    }
+
+    .app-shell[data-state="connected"] .orb-ring-2 {
+      border-color: var(--accent);
+      opacity: 0.35;
+      animation: spinSlow 24s linear infinite;
+    }
+
+    .app-shell[data-state="connecting"] .orb-ring-2,
+    .app-shell[data-state="switching"] .orb-ring-2,
+    .app-shell[data-state="failover"] .orb-ring-2 {
+      border-color: var(--warn);
+      opacity: 0.8;
+      animation: spinSlow 2.2s linear infinite;
+    }
+
+    @keyframes breatheRing {
+      0%, 100% { transform: scale(1); opacity: 0.55; }
+      50% { transform: scale(1.06); opacity: 0.95; }
+    }
+
+    @keyframes spinSlow {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    .power-orb {
+      position: relative;
+      width: 108px;
+      height: 108px;
+      border-radius: 50%;
+      background: var(--orb-idle-bg);
+      border: 1px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
+      transition: transform 0.18s var(--ease-spring), box-shadow 0.35s, background 0.35s, border-color 0.35s;
+      z-index: 2;
+    }
+
+    .power-orb:hover {
+      transform: scale(1.035);
+    }
+
+    .power-orb:active {
+      transform: scale(0.96);
+    }
+
+    .power-orb svg {
+      width: 30px;
+      height: 30px;
+      color: var(--text);
+      transition: color 0.3s, transform 0.3s;
+    }
+
+    .power-orb-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+    .app-shell[data-state="connected"] .power-orb {
+      background: var(--orb-conn-bg);
+      border-color: rgba(255, 255, 255, 0.25);
+      box-shadow: 0 0 36px var(--accent-glow), 0 10px 24px rgba(0, 0, 0, 0.3);
+    }
+
+    .app-shell[data-state="connected"] .power-orb svg,
+    .app-shell[data-state="connected"] .power-orb-label {
+      color: var(--accent-ink);
+    }
+
+    .app-shell[data-state="connecting"] .power-orb,
+    .app-shell[data-state="switching"] .power-orb,
+    .app-shell[data-state="failover"] .power-orb {
+      background: var(--orb-warn-bg);
+      border-color: rgba(255, 255, 255, 0.22);
+      box-shadow: 0 0 30px var(--warn-dim);
+    }
+
+    .app-shell[data-state="connecting"] .power-orb svg,
+    .app-shell[data-state="connecting"] .power-orb-label,
+    .app-shell[data-state="switching"] .power-orb svg,
+    .app-shell[data-state="switching"] .power-orb-label,
+    .app-shell[data-state="failover"] .power-orb svg,
+    .app-shell[data-state="failover"] .power-orb-label {
+      color: #14110A;
+    }
+
+    .hero-status {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      text-align: center;
+    }
+
+    .hero-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      text-align: center;
+      margin-top: 2px;
+      min-height: 18px;
+    }
+
+    /* Active Server Pill */
+    .server-pill {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 13px;
+      border-radius: var(--r-md);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      text-align: left;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .server-pill:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .server-pill-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .flag-box {
+      width: 28px;
+      height: 20px;
+      border-radius: 5px;
+      background: var(--surface-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+    }
+
+    .server-pill-city {
+      font-size: 13.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .server-pill-country {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .server-pill-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .ping-tag {
+      font-size: 11.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .ping-good { color: var(--accent); }
+    .ping-mid { color: var(--warn); }
+    .ping-slow { color: var(--danger); }
+
+    /* Zero-Drop Switch Banner */
+    .switch-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: var(--r-md);
+      background: var(--info-dim);
+      border: 1px solid rgba(98, 194, 245, 0.28);
+    }
+
+    .switch-banner-text {
+      font-size: 12px;
+      min-width: 0;
+    }
+
+    .switch-banner-text strong {
+      display: block;
+      font-size: 12.5px;
+      color: var(--text);
+    }
+
+    .switch-banner-text span {
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    /* Telemetry Strip */
+    .connection-details {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      border-radius: var(--r-md);
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .connection-details summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .connection-details summary::-webkit-details-marker { display:none; }
+    .connection-details summary:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
+    .connection-details .details-chevron { color:var(--text-muted); transition:transform .22s var(--ease-out); }
+    .connection-details[open] .details-chevron { transform:rotate(180deg); }
+    .connection-details-content { display:flex; flex-direction:column; gap:8px; padding:0 10px 10px; }
+    @media (prefers-reduced-motion: reduce) { .connection-details .details-chevron { transition:none; } }
+
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+
+    .metric-tile {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .metric-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .metric-val {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .metric-sub {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .meta-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      overflow: hidden;
+    }
+
+    .meta-cell {
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .meta-cell + .meta-cell {
+      border-left: 1px solid var(--border);
+    }
+
+    .meta-k {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .meta-v {
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Quality Card */
+    .quality-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .q-cell {
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      padding: 7px 8px;
+    }
+
+    .q-k {
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .q-v {
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-top: 1px;
+    }
+
+    /* =====================================================================
+       SERVERS TAB — SMART CONNECT + COMPACT ACCORDION LIST
+       ===================================================================== */
+    .search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-wrap svg {
+      position: absolute;
+      left: 10px;
+      width: 14px;
+      height: 14px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .search-wrap input {
+      padding-left: 31px;
+    }
+
+    .filter-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .filter-row .segmented {
+      flex: 1;
+    }
+
+    .fav-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 9px;
+      border-radius: var(--r-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+
+    .fav-chip.active {
+      background: var(--warn-dim);
+      border-color: rgba(244, 184, 82, 0.4);
+      color: var(--warn);
+    }
+
+    .smart-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      overflow: hidden;
+    }
+
+    .smart-head {
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .smart-body {
+      padding: 0 12px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 5px;
+      border-radius: var(--r-pill);
+      background: var(--surface-muted);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: var(--r-pill);
+      background: var(--accent);
+      transition: width 0.25s var(--ease-out);
+    }
+
+    .country-group {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      overflow: hidden;
+    }
+
+    .country-row {
+      width: 100%;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      text-align: left;
+      transition: background 0.15s;
+    }
+
+    .country-row:hover {
+      background: var(--surface-hover);
+    }
+
+    .country-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .country-name {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .country-count {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .country-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--text-muted);
+      transition: transform 0.2s var(--ease-out);
+    }
+
+    .country-group.open .chevron {
+      transform: rotate(180deg);
+    }
+
+    .city-list {
+      border-top: 1px solid var(--border);
+      background: var(--surface-inset);
+    }
+
+    .city-row {
+      width: 100%;
+      padding: 9px 12px 9px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      text-align: left;
+      transition: background 0.15s;
+    }
+
+    .city-row + .city-row {
+      border-top: 1px solid var(--border);
+    }
+
+    .city-row:hover {
+      background: var(--surface-hover);
+    }
+
+    .city-row.selected {
+      background: var(--accent-dim);
+    }
+
+    .city-main {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .city-radio {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1.5px solid var(--border-strong);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .city-row.selected .city-radio {
+      border-color: var(--accent);
+    }
+
+    .city-row.selected .city-radio::after {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+
+    .star-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      transition: color 0.15s, background 0.15s;
+    }
+
+    .star-btn:hover {
+      background: var(--surface-muted);
+      color: var(--warn);
+    }
+
+    .star-btn.starred {
+      color: var(--warn);
+    }
+
+    .staged-footer {
+      position: sticky;
+      bottom: 0;
+      padding: 10px 12px;
+      border-radius: var(--r-md);
+      background: var(--shell-bg);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.25);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* =====================================================================
+       SETTINGS TAB — COMPACT GROUPED ACCORDION LIST
+       ===================================================================== */
+    .settings-group {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      overflow: hidden;
+    }
+
+    .setting-trigger {
+      width: 100%;
+      padding: 11px 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+      transition: background 0.15s;
+    }
+
+    .setting-trigger:hover {
+      background: var(--surface-hover);
+    }
+
+    .setting-trigger-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .setting-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: var(--r-sm);
+      background: var(--surface-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+
+    .setting-title {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .setting-summary {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 215px;
+    }
+
+    .setting-panel {
+      display: none;
+      padding: 12px 13px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-inset);
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .settings-group.open .setting-panel {
+      display: flex;
+    }
+
+    .settings-group.open .chevron {
+      transform: rotate(180deg);
+    }
+
+    .proto-option {
+      width: 100%;
+      padding: 9px 10px;
+      border-radius: var(--r-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .proto-option:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      background: var(--surface-hover);
+    }
+
+    .proto-option.selected {
+      border-color: var(--accent);
+      background: var(--accent-dim);
+    }
+
+    .proto-option-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .proto-option-name {
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .proto-option-hint {
+      font-size: 11px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+    }
+
+    .port-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .port-pill {
+      padding: 6px 11px;
+      border-radius: var(--r-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      transition: all 0.15s;
+    }
+
+    .port-pill:hover { border-color: var(--border-strong); color: var(--text); }
+
+    .port-pill.active {
+      background: var(--accent-dim);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .row-between {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .hint-text {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+
+    .config-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--r-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    /* =====================================================================
+       ACCOUNT TAB
+       ===================================================================== */
+    .profile-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+    }
+
+    .avatar {
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      background: var(--accent-dim);
+      border: 1px solid var(--accent-glow);
+      color: var(--accent);
+      font-size: 18px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .kv-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+    }
+
+    .kv-row span:first-child { color: var(--text-muted); }
+    .kv-row span:last-child { font-weight: 500; }
+
+    /* =====================================================================
+       DIAGNOSTICS TAB
+       ===================================================================== */
+    .log-box {
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 10px 11px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.55;
+      color: var(--text-secondary);
+      max-height: 360px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .log-line-ok { color: var(--accent); }
+    .log-line-warn { color: var(--warn); }
+    .log-line-err { color: var(--danger); }
+    .log-line-dim { color: var(--text-muted); }
+
+    /* =====================================================================
+       SIGN-IN OVERLAY LAYER
+       ===================================================================== */
+    .signin-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      background: var(--shell-bg);
+      display: none;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 28px 24px 20px;
+      overflow-y: auto;
+    }
+
+    .signin-layer.active {
+      display: flex;
+    }
+
+    .signin-form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-top: 18px;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field-label {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .pass-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .pass-wrap input {
+      padding-right: 36px;
+    }
+
+    .pass-toggle {
+      position: absolute;
+      right: 6px;
+      width: 26px;
+      height: 26px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      border-radius: 6px;
+    }
+
+    .pass-toggle:hover { color: var(--text); }
+
+    .signin-error {
+      font-size: 12px;
+      color: var(--danger);
+      background: var(--danger-dim);
+      padding: 8px 10px;
+      border-radius: var(--r-sm);
+      display: none;
+    }
+
+    .signin-error.visible { display: block; }
+
+    @keyframes formShake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-6px); }
+      40% { transform: translateX(6px); }
+      60% { transform: translateX(-4px); }
+      80% { transform: translateX(4px); }
+    }
+
+    .shake {
+      animation: formShake 0.34s ease-in-out;
+    }
+
+    /* CAPTCHA Tile Challenge */
+    .captcha-box {
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      margin-top: 16px;
+      padding: 14px;
+      border-radius: var(--r-md);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .captcha-box.active { display: flex; }
+
+    .captcha-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .captcha-tile {
+      height: 54px;
+      border-radius: var(--r-sm);
+      background: var(--surface-inset);
+      border: 1.5px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      transition: all 0.15s;
+    }
+
+    .captcha-tile:hover { border-color: var(--border-strong); }
+
+    .captcha-tile.picked {
+      background: var(--accent-dim);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* =====================================================================
+       BOTTOM NAVIGATION DOCK
+       ===================================================================== */
+    .bottom-nav {
+      position: relative;
+      z-index: 3;
+      height: 58px;
+      padding: 6px 8px;
+      border-top: 1px solid var(--border);
+      background: var(--shell-bg);
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .nav-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      border-radius: var(--r-sm);
+      color: var(--text-muted);
+      font-size: 10.5px;
+      font-weight: 500;
+      transition: color 0.15s, background 0.15s;
+    }
+
+    .nav-btn svg {
+      width: 17px;
+      height: 17px;
+    }
+
+    .nav-btn:hover {
+      color: var(--text-secondary);
+      background: var(--surface);
+    }
+
+    .nav-btn.active {
+      color: var(--text);
+      background: var(--surface-muted);
+      font-weight: 600;
+    }
+
+    /* =====================================================================
+       GLOBAL TOAST NOTICE (inside app shell)
+       ===================================================================== */
+    .toast {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 66px;
+      z-index: 30;
+      padding: 10px 12px;
+      border-radius: var(--r-md);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: opacity 0.2s var(--ease-out), transform 0.2s var(--ease-out);
+    }
+
+    .toast.visible {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+
+    .toast-body {
+      flex: 1;
+      font-size: 12px;
+      color: var(--text);
+      line-height: 1.4;
+    }
+
+    .toast-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 5px;
+    }
+
+    .toast-link {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--info);
+    }
+
+    .toast-link:hover { text-decoration: underline; }
+
+    /* Modal Sheet for Personal Config Import */
+    .modal-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 25;
+      background: rgba(0, 0, 0, 0.52);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 12px;
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .modal-sheet {
+      width: 100%;
+      background: var(--shell-bg);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-lg);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      animation: viewIn 0.2s var(--ease-out);
+    }
+
+    .spin {
+      animation: spinSlow 0.9s linear infinite;
+    }
+  
+    /* Compact layout: keep primary actions visible at a 480 px window height. */
+    .app-header { height: 44px; padding: 0 12px; }
+    .app-body { min-height: 0; padding: 10px 12px; }
+    .view.active { gap: 8px; }
+    .bottom-nav { height: 50px; padding: 4px 7px; }
+    .hero-stage { padding: 4px 6px 6px; }
+    .orb-wrap { width: 124px; height: 124px; margin-bottom: 8px; }
+    .power-orb { width: 92px; height: 92px; }
+    .setting-trigger { padding: 8px 10px; gap: 8px; }
+    .setting-trigger-left { gap: 8px; }
+    .setting-icon { width: 25px; height: 25px; }
+    .card { padding: 9px 10px; }
+    .server-tabs .seg-btn { flex: 1; }
+    .city-caption { display:flex; flex-direction:column; min-width:0; gap:1px; }
+    .flat-server-list .city-list { padding: 0; }
+    .flat-server-list .city-row { padding: 7px 9px; }
+    .smart-accordion summary small { margin-left:6px; font-weight:400; }
+    .log-box { max-height: 220px; }
+    .signin-layer { padding: 14px 18px; }
+    .signin-form { gap:8px; margin-top:10px; }
+
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <!-- Subtle Prototype Reviewer Bar (outside the compact VPN app frame) -->
+    <div class="proto-bar" role="toolbar" aria-label="Prototype controls">
+      <span class="proto-label">Prototype</span>
+      <span class="proto-sep"></span>
+      <button class="proto-btn active" id="protoMainBtn" type="button">Main App</button>
+      <button class="proto-btn" id="protoSignInBtn" type="button">Sign-In Flow</button>
+      <span class="proto-sep"></span>
+      <button class="proto-btn" id="protoThemeLight" type="button">Light</button>
+      <button class="proto-btn active" id="protoThemeDark" type="button">Dark</button>
+      <button class="proto-btn" id="protoThemeSystem" type="button">System</button>
+      <span class="proto-sep"></span>
+      <button class="proto-btn" id="togglePlanDemoBtn" type="button" title="Toggle Pro vs Free data cap preview">Preview Free cap</button>
+      <button class="proto-btn" id="protoFailoverBtn" type="button" title="Simulate a server drop while connected">Simulate Failover</button>
+    </div>
+
+    <!-- Compact Tray-Anchored NexVPN Shell -->
+    <main class="app-shell" id="appShell" data-state="disconnected" aria-label="NexVPN Application">
+      <div class="shell-aura" aria-hidden="true"></div>
+
+      <!-- ===============================================================
+           SIGN-IN ROOT LAYER (SignInView)
+           =============================================================== -->
+      <section class="signin-layer" id="signInLayer" aria-label="Sign in to NexVPN">
+        <div>
+          <div class="brand" style="margin-bottom: 10px;">
+            <div class="brand-mark">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 19V5l14 14V5" />
+                <circle cx="5" cy="5" r="1.5" fill="currentColor" />
+                <circle cx="19" cy="19" r="1.5" fill="currentColor" />
+              </svg>
+            </div>
+            <span class="brand-name" style="font-size: 16px;">NexVPN</span>
+          </div>
+          <h1 style="font-size: 20px; font-weight: 700; letter-spacing: -0.025em; margin-bottom: 4px;">Welcome back</h1>
+          <p style="font-size: 12.5px; color: var(--text-secondary);">Sign in with your Windscribe account.</p>
+
+          <!-- Standard Credentials Form -->
+          <form class="signin-form" id="signInForm" novalidate>
+            <div class="field-group">
+              <label class="field-label" for="signInUser">Username</label>
+              <input class="input-field" id="signInUser" type="text" value="sanyzrn_demo" placeholder="Windscribe username" autocomplete="username" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="signInPass">Password</label>
+              <div class="pass-wrap">
+                <input class="input-field" id="signInPass" type="password" value="••••••••••••" placeholder="Password" autocomplete="current-password" />
+                <button class="pass-toggle" id="togglePassBtn" type="button" aria-label="Toggle password visibility">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="signIn2fa">Two-factor code <span style="color: var(--text-muted); font-weight: 400;">(optional)</span></label>
+              <input class="input-field mono" id="signIn2fa" type="password" maxlength="12" placeholder="6-digit TOTP code" />
+            </div>
+
+            <div class="signin-error" id="signInError" role="alert"></div>
+
+            <button class="btn-primary" id="signInSubmitBtn" type="submit" style="margin-top: 4px;">Sign in</button>
+            <button class="btn-secondary btn-sm" id="previewCaptchaBtn" type="button">Preview CAPTCHA challenge</button>
+          </form>
+
+          <!-- In-place CAPTCHA Verification State -->
+          <div class="captcha-box" id="captchaBox">
+            <div class="row-between">
+              <strong style="font-size: 13px;">Verify you are human</strong>
+              <span class="badge badge-warn">Windscribe CAPTCHA</span>
+            </div>
+            <p class="hint-text">Select all <strong>3 shield icons</strong> below to continue signing in.</p>
+            <div class="captcha-grid" id="captchaGrid"></div>
+            <div class="row-between" style="margin-top: 4px;">
+              <button class="btn-secondary btn-sm" id="captchaCancelBtn" type="button">Cancel</button>
+              <button class="btn-accent btn-sm" id="captchaVerifyBtn" type="button">Verify &amp; Sign in</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="row-between" style="padding-top: 14px; border-top: 1px solid var(--border); margin-top: 16px;">
+          <span class="hint-text">Your password goes only to Windscribe.</span>
+          <button class="icon-btn" id="signInLogFolderBtn" type="button" title="Open log folder (%APPDATA%\NexVPN)" aria-label="Open log folder">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+          </button>
+        </div>
+      </section>
+
+      <!-- ===============================================================
+           MAIN SHELL HEADER
+           =============================================================== -->
+      <header class="app-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 19V5l14 14V5" />
+              <circle cx="5" cy="5" r="1.5" fill="currentColor" />
+              <circle cx="19" cy="19" r="1.5" fill="currentColor" />
+            </svg>
+          </div>
+          <span class="brand-name">NexVPN</span>
+        </div>
+
+        <button class="header-status-chip" id="headerStatusChip" type="button" title="Return to Connect">
+          <span class="status-dot" id="headerStatusDot"></span>
+          <span id="headerStatusText">Not connected</span>
+        </button>
+
+        <div class="header-actions">
+          <button class="icon-btn" id="headerThemeBtn" type="button" title="Toggle theme" aria-label="Toggle theme">
+            <svg id="headerThemeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- ===============================================================
+           MAIN SCROLLABLE CONTENT AREA
+           =============================================================== -->
+      <div class="app-body" id="appBody">
+
+        <!-- 1. CONNECT VIEW -->
+        <section class="view active" id="view-connect" aria-label="Connect">
+          <div class="hero-stage">
+            <div class="orb-wrap">
+              <div class="orb-ring orb-ring-1"></div>
+              <div class="orb-ring orb-ring-2"></div>
+              <button class="power-orb" id="powerOrbBtn" type="button" aria-label="Toggle VPN connection">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2v10" />
+                  <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+                </svg>
+                <span class="power-orb-label" id="orbLabel">Connect</span>
+              </button>
+            </div>
+            <div class="hero-status" id="heroStatus">Not connected</div>
+            <div class="hero-sub" id="heroSubtitle">HTTPS Proxy</div>
+          </div>
+
+          <!-- Active Server Pill -->
+          <button class="server-pill" id="homeServerPill" type="button">
+            <div class="server-pill-left">
+              <span class="flag-box" id="homeServerFlag">🇩🇪</span>
+              <div style="min-width: 0;">
+                <div class="server-pill-city" id="homeServerCity">Frankfurt</div>
+                <div class="server-pill-country" id="homeServerCountry">Germany · Active target</div>
+              </div>
+            </div>
+            <div class="server-pill-right">
+              <span class="ping-tag mono ping-good" id="homeServerPing">38 ms</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-muted);"><path d="m9 18 6-6-6-6"/></svg>
+            </div>
+          </button>
+
+          <!-- Zero-Drop Server Switch Banner (shown when connected & another server is selected) -->
+          <div class="switch-banner" id="zeroDropBanner" style="display: none;">
+            <div class="switch-banner-text">
+              <strong id="zeroDropTitle">Switch to Tokyo</strong>
+              <span>Zero-drop swap · traffic stays protected</span>
+            </div>
+            <button class="btn-accent btn-sm" id="zeroDropSwitchBtn" type="button">Switch server</button>
+          </div>
+
+          <!-- All optional connection information is folded into one panel. -->
+          <details class="connection-details" id="connectionDetails">
+            <summary>
+              <span>Connection details</span>
+              <svg class="details-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="connection-details-content">
+          <!-- Live Traffic Telemetry -->
+          <div class="telemetry-grid">
+            <div class="metric-tile">
+              <span class="metric-label">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14m0 0-5-5m5 5 5-5"/></svg>
+                Download
+              </span>
+              <span class="metric-val mono" id="downRate">0.0 KB/s</span>
+              <span class="metric-sub mono" id="sessionDown">Session: 0.0 MB</span>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>
+                Upload
+              </span>
+              <span class="metric-val mono" id="upRate">0.0 KB/s</span>
+              <span class="metric-sub mono" id="sessionUp">Session: 0.0 MB</span>
+            </div>
+          </div>
+
+          <!-- Compact Connection Details -->
+          <div class="meta-strip">
+            <div class="meta-cell">
+              <span class="meta-k">Duration</span>
+              <span class="meta-v mono" id="connDuration">00:00:00</span>
+            </div>
+            <div class="meta-cell">
+              <span class="meta-k">Protocol</span>
+              <span class="meta-v" id="connProtocol">HTTPS Proxy</span>
+            </div>
+            <div class="meta-cell">
+              <span class="meta-k">Port</span>
+              <span class="meta-v mono" id="connPort">443 (Auto)</span>
+            </div>
+          </div>
+
+          <!-- Manual Connection Quality Card -->
+          <div class="card">
+            <div class="row-between">
+              <div style="text-align:left; flex:1; min-width:0;">
+                <div style="font-size: 12.5px; font-weight: 600;">Connection quality</div>
+                <div class="hint-text" id="qualityHint">Manual Cloudflare probe (≤ 1 MB down, 0.5 MB up)</div>
+              </div>
+              <button class="ghost-pill-btn" id="runQualityBtn" type="button">Test</button>
+            </div>
+            <div class="quality-grid" id="qualityGrid">
+              <div class="q-cell"><div class="q-k">Ping</div><div class="q-v mono" id="qPing">—</div></div>
+              <div class="q-cell"><div class="q-k">Jitter</div><div class="q-v mono" id="qJitter">—</div></div>
+              <div class="q-cell"><div class="q-k">Probe err</div><div class="q-v mono" id="qErrors">—</div></div>
+              <div class="q-cell"><div class="q-k">Download</div><div class="q-v mono" id="qDown">—</div></div>
+              <div class="q-cell"><div class="q-k">Upload</div><div class="q-v mono" id="qUp">—</div></div>
+              <div class="q-cell"><div class="q-k">Status</div><div class="q-v" id="qStatus">Idle</div></div>
+            </div>
+          </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- 2. SERVERS VIEW -->
+        <section class="view" id="view-servers" aria-label="Servers">
+          <div class="row-between">
+            <div>
+              <div style="font-size: 16px; font-weight: 700; letter-spacing: -0.02em;">Servers</div>
+              <div class="hint-text" id="favCountCaption">2 favorites</div>
+            </div>
+            <button class="ghost-pill-btn" id="refreshPingsBtn" type="button">
+              <svg id="refreshPingsIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              Refresh pings
+            </button>
+          </div>
+
+          <!-- Smart Connect Compact Panel -->
+          <details class="connection-details smart-accordion" id="smartDetails">
+            <summary><span>Smart Connect <small class="hint-text" id="smartShortStatus">Off</small></span><svg class="details-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="connection-details-content"><div class="smart-head">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span class="setting-title">Enable Smart Connect</span>
+              </div>
+              <button class="switch" id="smartToggleBtn" type="button" role="switch" aria-checked="false" aria-label="Toggle Smart Connect"></button>
+            </div>
+            <div class="smart-body" id="smartBody" style="display: none;">
+              <div class="segmented" id="smartScopeSeg" role="tablist" aria-label="Smart Connect test scope">
+                <button class="seg-btn active" data-scope="all" type="button">All</button>
+                <button class="seg-btn" data-scope="country" type="button">Country</button>
+                <button class="seg-btn" data-scope="selected" type="button">Selected</button>
+                <button class="seg-btn" data-scope="favorites" type="button">Favorites</button>
+              </div>
+              <div class="row-between">
+                <span class="hint-text" id="smartDetailStatus">Scored: 40% latency · 35% stability · 25% speed</span>
+                <button class="btn-secondary btn-sm" id="runSmartTestsBtn" type="button">Run tests</button>
+              </div>
+              <div class="progress-track" id="smartProgressWrap" style="display: none;">
+                <div class="progress-fill" id="smartProgressBar" style="width: 0%;"></div>
+              </div>
+            </div>
+            </div>
+          </details>
+
+          <!-- Search and server lists -->
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input class="input-field" id="serverSearchInput" type="search" placeholder="Search countries or cities" />
+          </div>
+
+          <div class="segmented server-tabs" id="serverSortSeg" role="tablist" aria-label="Server lists">
+            <button class="seg-btn active" data-sort="az" role="tab" aria-selected="true" type="button">All</button>
+            <button class="seg-btn" data-sort="ping" role="tab" aria-selected="false" type="button">Fastest</button>
+            <button class="seg-btn" data-sort="fav" role="tab" aria-selected="false" type="button">Favorites</button>
+          </div>
+
+          <!-- Dynamic Country -> City Accordion List -->
+          <div id="serverListContainer" style="display: flex; flex-direction: column; gap: 7px;"></div>
+
+          <!-- Sticky Staged Action Footer -->
+          <div class="staged-footer" id="stagedFooter" style="display: none;">
+            <div style="min-width: 0;">
+              <div style="font-size: 12px; font-weight: 600;" id="stagedFooterTitle">Selected: Tokyo</div>
+              <div class="hint-text" id="stagedFooterSub">Not connected yet</div>
+            </div>
+            <button class="btn-accent btn-sm" id="stagedFooterActionBtn" type="button">Connect</button>
+          </div>
+        </section>
+
+        <!-- 3. SETTINGS VIEW -->
+        <section class="view" id="view-settings" aria-label="Settings">
+          <div style="font-size: 16px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 2px;">Settings</div>
+
+          <!-- Group 1: Protocol -->
+          <div class="settings-group" data-group="protocol">
+            <button class="setting-trigger" type="button">
+              <div class="setting-trigger-left">
+                <span class="setting-icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>
+                </span>
+                <div>
+                  <div class="setting-title">Connection protocol</div>
+                  <div class="setting-summary" id="settingProtoSummary">HTTPS Proxy · Verified</div>
+                </div>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="setting-panel">
+              <div id="protocolList" style="display: flex; flex-direction: column; gap: 6px;"></div>
+              <details style="margin-top: 2px;">
+                <summary class="hint-text" style="cursor: pointer; font-weight: 500;">Protocol details</summary>
+                <p class="hint-text" style="margin-top: 5px;">
+                  HTTPS Proxy carries TCP traffic; UDP is blocked to prevent leaks. Unverified protocols remain marked experimental or unavailable.
+                </p>
+              </details>
+            </div>
+          </div>
+
+          <!-- Group 2: Server Port -->
+          <div class="settings-group" data-group="port">
+            <button class="setting-trigger" type="button">
+              <div class="setting-trigger-left">
+                <span class="setting-icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 12h.01M10 12h.01M14 12h4"/></svg>
+                </span>
+                <div>
+                  <div class="setting-title">Server port</div>
+                  <div class="setting-summary" id="settingPortSummary">Automatic (prefers tested port)</div>
+                </div>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="setting-panel">
+              <div class="port-pills" id="portPills"></div>
+              <p class="hint-text">Automatic prefers a tested port. Picking a manual port limits Smart Connect to the selected protocol.</p>
+            </div>
+          </div>
+
+          <!-- Group 3: Kill Switch & Leak Protection -->
+          <div class="settings-group" data-group="killswitch">
+            <button class="setting-trigger" type="button">
+              <div class="setting-trigger-left">
+                <span class="setting-icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </span>
+                <div>
+                  <div class="setting-title">Kill switch &amp; leaks</div>
+                  <div class="setting-summary">DNS hijack &amp; IPv6 block always on</div>
+                </div>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="setting-panel">
+              <div class="row-between">
+                <div>
+                  <div style="font-size: 12.5px; font-weight: 500;">Strict kill switch (Windows Firewall)</div>
+                  <div class="hint-text">Experimental · Disabled in this build</div>
+                </div>
+                <button class="switch" type="button" role="switch" aria-checked="false" disabled aria-label="Strict kill switch disabled"></button>
+              </div>
+              <div style="display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; border-top: 1px solid var(--border);">
+                <span class="badge badge-ok">DNS hijack inside tunnel: Active</span>
+                <span class="badge badge-ok">IPv6 / AAAA rejection: Active</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Group 4: Split Tunneling -->
+          <div class="settings-group" data-group="split">
+            <button class="setting-trigger" type="button">
+              <div class="setting-trigger-left">
+                <span class="setting-icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M8 3H3v5M12 22v-8.3a4 4 0 0 0-1.17-2.83L3 3m18 0-7.83 7.83"/></svg>
+                </span>
+                <div>
+                  <div class="setting-title">Split tunneling</div>
+                  <div class="setting-summary" id="settingSplitSummary">Off · 2 apps, 2 domains</div>
+                </div>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="setting-panel">
+              <div class="row-between">
+                <span style="font-size: 12.5px; font-weight: 500;">Enable split tunneling</span>
+                <button class="switch" id="splitToggleBtn" type="button" role="switch" aria-checked="false" aria-label="Toggle split tunneling"></button>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="splitAppsInput">Apps (comma-separated)</label>
+                <input class="input-field mono" id="splitAppsInput" type="text" value="chrome.exe, steam.exe" placeholder="chrome.exe, steam.exe" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="splitDomainsInput">Domains (comma-separated)</label>
+                <input class="input-field mono" id="splitDomainsInput" type="text" value="example.com, bank.example.org" placeholder="example.com, bank.example.org" />
+              </div>
+              <div class="row-between">
+                <span class="hint-text" id="splitStatusText">Not applied yet</span>
+                <button class="btn-secondary btn-sm" id="applySplitBtn" type="button">Apply split tunnel</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Group 5: Personal Config -->
+          <div class="settings-group" data-group="personal">
+            <button class="setting-trigger" type="button">
+              <div class="setting-trigger-left">
+                <span class="setting-icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                </span>
+                <div>
+                  <div class="setting-title">Personal config</div>
+                  <div class="setting-summary" id="settingConfigSummary">1 profile imported (DPAPI)</div>
+                </div>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="setting-panel">
+              <div class="row-between">
+                <span class="hint-text">WireGuard <code>.conf</code> or OpenVPN <code>.ovpn</code></span>
+                <button class="btn-secondary btn-sm" id="importConfigBtn" type="button">Import config file…</button>
+              </div>
+              <div id="personalConfigList" style="display: flex; flex-direction: column; gap: 6px;"></div>
+              <p class="hint-text" id="personalConfigStatus">Stored locally with Windows DPAPI encryption.</p>
+            </div>
+          </div>
+
+          <!-- Group 6: Connection Sharing -->
+          <div class="settings-group" data-group="sharing">
+            <button class="setting-trigger" type="button">
+              <div class="setting-trigger-left">
+                <span class="setting-icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+                </span>
+                <div>
+                  <div class="setting-title">Connection sharing</div>
+                  <div class="setting-summary" id="settingSharingSummary">Off · Port 10808</div>
+                </div>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="setting-panel">
+              <div class="row-between">
+                <span style="font-size: 12.5px;">Share connection on this network</span>
+                <button class="switch" id="shareNetToggle" type="button" role="switch" aria-checked="false" aria-label="Share connection on this network"></button>
+              </div>
+              <div class="row-between">
+                <span style="font-size: 12.5px;">Allow other devices (LAN)</span>
+                <button class="switch" id="shareLanToggle" type="button" role="switch" aria-checked="false" aria-label="Allow other devices on LAN"></button>
+              </div>
+              <div class="row-between">
+                <label class="field-label" for="sharePortInput">Proxy port (1024–65535)</label>
+                <input class="input-field mono" id="sharePortInput" type="number" min="1024" max="65535" value="10808" style="width: 100px; text-align: right;" />
+              </div>
+              <div class="row-between">
+                <span class="hint-text" id="sharingStatusText">Sharing disabled</span>
+                <button class="btn-secondary btn-sm" id="applySharingBtn" type="button">Apply sharing</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Group 8: Updates (GitHub Releases) -->
+          <div class="settings-group" data-group="updates">
+            <button class="setting-trigger" type="button">
+              <div class="setting-trigger-left">
+                <span class="setting-icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </span>
+                <div>
+                  <div class="setting-title">Updates</div>
+                  <div class="setting-summary" id="settingUpdateSummary">v0.1.0-beta.3 · GitHub Releases</div>
+                </div>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="setting-panel">
+              <div class="row-between">
+                <span style="font-size: 12.5px;">Include beta versions</span>
+                <button class="switch" id="betaToggleBtn" type="button" role="switch" aria-checked="true" aria-label="Include beta versions"></button>
+              </div>
+              <div style="display: flex; gap: 6px;">
+                <button class="btn-secondary btn-sm" id="checkUpdatesBtn" type="button" style="flex: 1;">Check</button>
+                <button class="btn-secondary btn-sm" type="button" disabled title="Disabled until publisher certificate is pinned" style="flex: 1;">Download</button>
+                <button class="btn-secondary btn-sm" type="button" disabled title="Disabled until publisher certificate is pinned" style="flex: 1;">Install</button>
+              </div>
+              <p class="hint-text" id="updateStatusText">Download &amp; Install remain disabled until a publisher signing certificate is pinned.</p>
+              <details>
+                <summary class="hint-text" style="cursor: pointer; font-weight: 500;">View changelog (v0.1.0-beta.3)</summary>
+                <div class="hint-text mono" style="margin-top: 6px; padding: 8px; background: var(--surface); border-radius: 6px; border: 1px solid var(--border);">
+                  • Compact flat UI &amp; sing-box 1.14.4 dual-engine slot swap<br/>
+                  • Smart Connect weighted scoring (0.40/0.35/0.25)<br/>
+                  • Redacted diagnostics reports &amp; DPAPI personal configs
+                </div>
+              </details>
+            </div>
+          </div>
+          <details class="connection-details">
+            <summary><span>Appearance</span><svg class="details-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="connection-details-content">
+            <div class="segmented" id="accountThemeSeg" role="tablist" aria-label="Appearance theme">
+              <button class="seg-btn" data-theme-choice="system" type="button">System</button>
+              <button class="seg-btn" data-theme-choice="light" type="button">Light</button>
+              <button class="seg-btn active" data-theme-choice="dark" type="button">Dark</button>
+            </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- 4. ACCOUNT VIEW -->
+        <section class="view" id="view-account" aria-label="Account">
+          <div class="row-between">
+            <div style="font-size: 16px; font-weight: 700; letter-spacing: -0.02em;">Account</div>
+
+          </div>
+
+          <div class="profile-card">
+            <div class="avatar" id="accountAvatar">S</div>
+            <div style="flex: 1; min-width: 0;">
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <strong style="font-size: 14px;" id="accountUsername">sanyzrn_demo</strong>
+                <span class="badge badge-ok" id="accountPlanBadge">Pro</span>
+              </div>
+              <div class="hint-text" style="margin-top: 2px;">Signed in · Session DPAPI-encrypted</div>
+            </div>
+          </div>
+
+          <details class="connection-details">
+            <summary><span>Subscription &amp; usage</span><svg class="details-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="connection-details-content">
+          <div class="card">
+            <div class="card-header">
+              <span class="section-label">Subscription</span>
+              <span class="badge badge-ok" id="subStatusBadge">Active</span>
+            </div>
+            <div class="kv-list">
+              <div class="kv-row"><span>Status</span><span id="subStatusVal">Active (Windscribe Pro)</span></div>
+              <div class="kv-row"><span>Time remaining</span><span class="mono" id="subRemainVal">248 days</span></div>
+              <div class="kv-row"><span>Expiry</span><span class="mono" id="subExpiryVal">Aug 28, 2027</span></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span class="section-label">Data used this month</span>
+              <span class="hint-text" id="dataPlanDetail">Unlimited</span>
+            </div>
+            <div style="font-size: 22px; font-weight: 700; letter-spacing: -0.03em;" class="mono" id="monthlyUsageVal">42.8 GB</div>
+            <div class="progress-track" id="usageBarWrap" style="margin-top: 8px; display: none;">
+              <div class="progress-fill" id="usageBarFill" style="width: 64%;"></div>
+            </div>
+            <div class="row-between" style="margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--text-secondary);">
+              <span>This session</span>
+              <span class="mono" id="accountSessionTotals">↓ 0.0 MB · ↑ 0.0 MB</span>
+            </div>
+          </div>
+
+            </div>
+          </details>
+
+          <div class="row-between" style="padding: 4px 2px;">
+            <span class="hint-text mono">NexVPN 0.1.0-beta.3 · sing-box 1.14.4</span>
+            <button class="btn-secondary btn-sm" id="signOutBtn" type="button" style="color: var(--danger);">Sign out</button>
+          </div>
+        </section>
+
+        <!-- 5. DIAGNOSTICS VIEW -->
+        <section class="view" id="view-diagnostics" aria-label="Diagnostics">
+          <div class="row-between">
+            <div style="font-size: 16px; font-weight: 700; letter-spacing: -0.02em;">Diagnostics</div>
+            <div style="display: flex; gap: 4px;">
+              <button class="icon-btn" id="diagFolderBtn" type="button" title="Open log folder (%APPDATA%\NexVPN)" aria-label="Open log folder">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+              </button>
+              <button class="icon-btn" id="diagRefreshBtn" type="button" title="Refresh logs" aria-label="Refresh logs">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="segmented" id="diagTabSeg" role="tablist" aria-label="Diagnostics tabs">
+            <button class="seg-btn active" data-diag="activity" type="button">Activity</button>
+            <button class="seg-btn" data-diag="engine" type="button">Engine log</button>
+            <button class="seg-btn" data-diag="report" type="button">Report</button>
+          </div>
+
+          <div class="log-box" id="diagLogBox" aria-live="polite"></div>
+
+          <details class="connection-details">
+            <summary><span>Reports &amp; tools</span><svg class="details-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="connection-details-content">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+            <button class="btn-secondary" id="copyShortReportBtn" type="button">Copy short report</button>
+            <button class="btn-primary" id="copyFullReportBtn" type="button">Copy full report</button>
+          </div>
+          <p class="hint-text" style="text-align: center;">
+            Passwords, tokens, IPv4/IPv6 addresses, device IDs, and user paths are automatically redacted.
+          </p>
+              <button class="btn-secondary btn-sm" id="headerResetBtn" type="button">Reset network</button>
+            </div>
+          </details>
+        </section>
+      </div>
+
+      <!-- ===============================================================
+           BOTTOM NAVIGATION DOCK
+           =============================================================== -->
+      <nav class="bottom-nav" id="bottomNav" aria-label="Primary navigation">
+        <button class="nav-btn active" data-view="connect" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+          <span>Connect</span>
+        </button>
+        <button class="nav-btn" data-view="servers" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span>Servers</span>
+        </button>
+        <button class="nav-btn" data-view="settings" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+        <button class="nav-btn" data-view="account" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span>Account</span>
+        </button>
+        <button class="nav-btn" data-view="diagnostics" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>Logs</span>
+        </button>
+      </nav>
+
+      <!-- ===============================================================
+           GLOBAL FLOATING TOAST NOTICE
+           =============================================================== -->
+      <div class="toast" id="globalToast" role="status" aria-live="polite">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--info); flex-shrink: 0; margin-top: 1px;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        <div class="toast-body">
+          <div id="toastMsg">Ready</div>
+          <div class="toast-actions" id="toastDetailsWrap" style="display: none;">
+            <button class="toast-link" id="toastDetailsBtn" type="button">Show details</button>
+          </div>
+        </div>
+        <button class="icon-btn" id="toastCloseBtn" type="button" style="width: 24px; height: 24px;" aria-label="Dismiss notification">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <!-- ===============================================================
+           PERSONAL CONFIG IMPORT MODAL SHEET
+           =============================================================== -->
+      <div class="modal-backdrop" id="importModal">
+        <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="Import personal config">
+          <div class="row-between">
+            <strong style="font-size: 14px;">Import personal config</strong>
+            <button class="icon-btn" id="closeImportModalBtn" type="button" aria-label="Close">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+          <p class="hint-text">Choose a simulated WireGuard (<code>.conf</code>) or OpenVPN (<code>.ovpn</code>) profile to encrypt with Windows DPAPI.</p>
+          <div class="field-group">
+            <label class="field-label" for="importFileName">Profile filename</label>
+            <input class="input-field mono" id="importFileName" type="text" value="office-eu.conf" placeholder="my-tunnel.conf or server.ovpn" />
+          </div>
+          <div style="display: flex; gap: 6px; margin-top: 2px;">
+            <button class="btn-secondary btn-sm" id="presetWgBtn" type="button" style="flex: 1;">+ Sample .conf</button>
+            <button class="btn-secondary btn-sm" id="presetOvpnBtn" type="button" style="flex: 1;">+ Sample .ovpn</button>
+          </div>
+          <button class="btn-primary" id="confirmImportBtn" type="button">Encrypt &amp; Import</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      /* ===================================================================
+         SIMULATED DATA (Grounded in NexVPN repo architecture)
+         =================================================================== */
+      const SERVERS = [
+        {
+          country: "Germany", code: "DE", flag: "🇩🇪",
+          cities: [
+            { id: "de-fra", city: "Frankfurt", ping: 38, pro: false, fav: true },
+            { id: "de-muc", city: "Munich", ping: 44, pro: true, fav: false }
+          ]
+        },
+        {
+          country: "Netherlands", code: "NL", flag: "🇳🇱",
+          cities: [
+            { id: "nl-ams", city: "Amsterdam", ping: 34, pro: false, fav: true },
+            { id: "nl-rtm", city: "Rotterdam", ping: 41, pro: true, fav: false }
+          ]
+        },
+        {
+          country: "Switzerland", code: "CH", flag: "🇨🇭",
+          cities: [
+            { id: "ch-zrh", city: "Zurich", ping: 46, pro: false, fav: false }
+          ]
+        },
+        {
+          country: "United Kingdom", code: "GB", flag: "🇬🇧",
+          cities: [
+            { id: "gb-lon", city: "London", ping: 51, pro: false, fav: false },
+            { id: "gb-man", city: "Manchester", ping: 58, pro: true, fav: false }
+          ]
+        },
+        {
+          country: "United States", code: "US", flag: "🇺🇸",
+          cities: [
+            { id: "us-nyc", city: "New York", ping: 112, pro: false, fav: false },
+            { id: "us-dal", city: "Dallas", ping: 138, pro: true, fav: false },
+            { id: "us-lax", city: "Los Angeles", ping: 164, pro: false, fav: false }
+          ]
+        },
+        {
+          country: "Canada", code: "CA", flag: "🇨🇦",
+          cities: [
+            { id: "ca-tor", city: "Toronto", ping: 121, pro: false, fav: false },
+            { id: "ca-mtl", city: "Montreal", ping: 118, pro: true, fav: false }
+          ]
+        },
+        {
+          country: "Singapore", code: "SG", flag: "🇸🇬",
+          cities: [
+            { id: "sg-sin", city: "Singapore", ping: 148, pro: true, fav: false }
+          ]
+        },
+        {
+          country: "Japan", code: "JP", flag: "🇯🇵",
+          cities: [
+            { id: "jp-tyo", city: "Tokyo", ping: 176, pro: true, fav: false },
+            { id: "jp-osa", city: "Osaka", ping: 184, pro: true, fav: false }
+          ]
+        }
+      ];
+
+      const PROTOCOLS = [
+        { id: "https", name: "HTTPS Proxy", status: "Verified · Default", tone: "ok", enabled: true, detail: "Dual sing-box engines (front TUN + TLS proxy on 443). Supports zero-drop slot switching." },
+        { id: "wireguard", name: "WireGuard", status: "Experimental", tone: "warn", enabled: true, detail: "Local X25519 key pair via WgConfigs/init behind slot listener. Not live-verified." },
+        { id: "personal", name: "Personal config", status: "Experimental", tone: "warn", enabled: true, detail: "Connect via imported .conf (WireGuard) or store validated .ovpn profile." },
+        { id: "amneziawg", name: "AmneziaWG", status: "Prepared · Disabled", tone: "muted", enabled: false, detail: "Requires external AmneziaWG helper (not bundled)." },
+        { id: "ikev2", name: "IKEv2", status: "Prepared · Disabled", tone: "muted", enabled: false, detail: "Disabled because native Windows VPN entries modify host settings." },
+        { id: "ovpn-tcp", name: "OpenVPN TCP", status: "Prepared · Disabled", tone: "muted", enabled: false, detail: "Parser ready; requires openvpn.exe (not bundled)." },
+        { id: "ovpn-udp", name: "OpenVPN UDP", status: "Prepared · Disabled", tone: "muted", enabled: false, detail: "Parser ready; requires openvpn.exe (not bundled)." },
+        { id: "stealth", name: "Stealth", status: "Prepared · Disabled", tone: "muted", enabled: false, detail: "OpenVPN TCP inside TLS (wstunnel, tunnelType 2)." },
+        { id: "wstunnel", name: "WStunnel", status: "Prepared · Disabled", tone: "muted", enabled: false, detail: "OpenVPN TCP inside WebSocket over TLS." }
+      ];
+
+      const PORTS = ["Automatic", "443", "8443", "1194", "51820"];
+
+      /* ===================================================================
+         APPLICATION STATE
+         =================================================================== */
+      const state = {
+        signedIn: true,
+        username: "sanyzrn_demo",
+        planFreeDemo: false,
+        themeChoice: "dark", // system | light | dark
+        activeView: "connect", // connect | servers | settings | account | diagnostics
+
+        connState: "disconnected", // disconnected | connecting | connected | switching | failover
+        activeServerId: "de-fra",
+        selectedServerId: "de-fra",
+        activeSlot: "a",
+
+        protocolId: "https",
+        port: "Automatic",
+
+        durationSec: 0,
+        downRateKbs: 0,
+        upRateKbs: 0,
+        sessionDownMb: 0,
+        sessionUpMb: 0,
+        monthlyGb: 42.8,
+
+        quality: { running: false, ping: "—", jitter: "—", errors: "—", down: "—", up: "—", status: "Idle" },
+
+        smartConnect: {
+          enabled: false,
+          scope: "all",
+          running: false,
+          progress: 0,
+          bestServerId: null,
+          statusText: "Scored: 40% latency · 35% stability · 25% speed"
+        },
+
+        serverSearch: "",
+        serverSort: "az",
+        favoritesOnly: false,
+        openCountries: new Set(["DE", "NL"]),
+
+        splitTunnel: { enabled: false, apps: "chrome.exe, steam.exe", domains: "example.com, bank.example.org", applied: false },
+        personalConfigs: [
+          { id: "cfg-1", name: "home-wg.conf", type: "WireGuard", active: false }
+        ],
+        sharing: { network: false, lan: false, port: 10808, applied: false },
+        includeBeta: true,
+
+        diagTab: "activity",
+        activityLogs: [
+          { ts: "15:58:02", level: "info", msg: "NexVPN 0.1.0-beta.3 initialized (sing-box 1.14.4 detected)" },
+          { ts: "15:58:03", level: "ok", msg: "Session restored from %APPDATA%\\NexVPN\\secrets.bin (DPAPI)" },
+          { ts: "15:58:04", level: "info", msg: "Protection active: DNS hijack inside tunnel, IPv6/AAAA rejected" }
+        ],
+        engineLogs: [
+          "[sing-box.log] INF router: loaded front TUN engine (Wintun adapter ready)",
+          "[sing-box.log] INF dns: hijack rule bound to tunnel interface; AAAA queries rejected",
+          "[sing-box-server-a.log] INF slot-a: standby (HTTPS Proxy TLS 1.3)"
+        ]
+      };
+
+      let connectTimer = null;
+      let trafficInterval = null;
+      let smartInterval = null;
+      let toastTimer = null;
+      let captchaPicked = new Set();
+      const CAPTCHA_TARGETS = new Set([1, 4, 7]);
+
+      /* ===================================================================
+         HELPERS
+         =================================================================== */
+      const $ = (id) => document.getElementById(id);
+
+      function nowTime() {
+        const d = new Date();
+        return d.toTimeString().slice(0, 8);
+      }
+
+      function getAllCities() {
+        const out = [];
+        for (const g of SERVERS) {
+          for (const c of g.cities) {
+            out.push({ ...c, country: g.country, code: g.code, flag: g.flag });
+          }
+        }
+        return out;
+      }
+
+      function findServer(id) {
+        for (const g of SERVERS) {
+          for (const c of g.cities) {
+            if (c.id === id) return { ...c, country: g.country, code: g.code, flag: g.flag };
+          }
+        }
+        return getAllCities()[0];
+      }
+
+      function findProtocol(id) {
+        return PROTOCOLS.find((p) => p.id === id) || PROTOCOLS[0];
+      }
+
+      function pingClass(ms) {
+        if (ms <= 65) return "ping-good";
+        if (ms <= 135) return "ping-mid";
+        return "ping-slow";
+      }
+
+      function formatDuration(sec) {
+        const h = String(Math.floor(sec / 3600)).padStart(2, "0");
+        const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+        const s = String(sec % 60).padStart(2, "0");
+        return `${h}:${m}:${s}`;
+      }
+
+      function formatRate(kbs) {
+        if (kbs >= 1024) return `${(kbs / 1024).toFixed(2)} MB/s`;
+        return `${kbs.toFixed(1)} KB/s`;
+      }
+
+      function logActivity(msg, level = "info") {
+        state.activityLogs.push({ ts: nowTime(), level, msg });
+        if (state.activityLogs.length > 80) state.activityLogs.shift();
+        if (state.activeView === "diagnostics") renderDiagnostics();
+      }
+
+      function logEngine(line) {
+        state.engineLogs.push(line);
+        if (state.engineLogs.length > 80) state.engineLogs.shift();
+        if (state.activeView === "diagnostics") renderDiagnostics();
+      }
+
+      function showToast(msg, withDetails = false) {
+        $("toastMsg").textContent = msg;
+        $("toastDetailsWrap").style.display = withDetails ? "flex" : "none";
+        $("globalToast").classList.add("visible");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          $("globalToast").classList.remove("visible");
+        }, 4200);
+      }
+
+      function hideToast() {
+        clearTimeout(toastTimer);
+        $("globalToast").classList.remove("visible");
+      }
+
+      function copyToClipboard(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+        }
+        return Promise.resolve(fallbackCopy(text));
+      }
+
+      function fallbackCopy(text) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch (_) {}
+        document.body.removeChild(ta);
+      }
+
+      /* ===================================================================
+         THEME MANAGEMENT
+         =================================================================== */
+      function resolveTheme(choice) {
+        if (choice === "system") {
+          return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        }
+        return choice;
+      }
+
+      function applyTheme(choice) {
+        state.themeChoice = choice;
+        const resolved = resolveTheme(choice);
+        document.documentElement.setAttribute("data-theme", resolved);
+        try { localStorage.setItem("nexvpn_proto_theme", choice); } catch (_) {}
+
+        // Update header icon
+        $("headerThemeIcon").innerHTML = resolved === "dark"
+          ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
+          : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+
+        // Update Account segmented buttons
+        document.querySelectorAll("#accountThemeSeg .seg-btn").forEach((b) => {
+          b.classList.toggle("active", b.dataset.themeChoice === choice);
+        });
+
+        // Update Prototype bar
+        $("protoThemeLight").classList.toggle("active", choice === "light");
+        $("protoThemeDark").classList.toggle("active", choice === "dark");
+        $("protoThemeSystem").classList.toggle("active", choice === "system");
+      }
+
+      /* ===================================================================
+         VIEW NAVIGATION
+         =================================================================== */
+      function setView(viewName) {
+        state.activeView = viewName;
+        document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+        const target = $(`view-${viewName}`);
+        if (target) target.classList.add("active");
+
+        document.querySelectorAll("#bottomNav .nav-btn").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.view === viewName);
+        });
+
+        $("appBody").scrollTop = 0;
+        renderHeader();
+        if (viewName === "servers") renderServers();
+        if (viewName === "settings") renderSettings();
+        if (viewName === "account") renderAccount();
+        if (viewName === "diagnostics") renderDiagnostics();
+      }
+
+      function setSignedIn(signedIn) {
+        state.signedIn = signedIn;
+        $("signInLayer").classList.toggle("active", !signedIn);
+        $("protoMainBtn").classList.toggle("active", signedIn);
+        $("protoSignInBtn").classList.toggle("active", !signedIn);
+        if (!signedIn) {
+          $("signInError").classList.remove("visible");
+          $("captchaBox").classList.remove("active");
+          $("signInForm").style.display = "flex";
+        }
+      }
+
+      /* ===================================================================
+         CONNECTION LIFECYCLE & ZERO-DROP SWITCHING
+         =================================================================== */
+      function stopTrafficLoop() {
+        if (trafficInterval) {
+          clearInterval(trafficInterval);
+          trafficInterval = null;
+        }
+      }
+
+      function startTrafficLoop() {
+        stopTrafficLoop();
+        trafficInterval = setInterval(() => {
+          if (state.connState !== "connected" && state.connState !== "switching") return;
+          state.durationSec += 1;
+          const burst = Math.random() > 0.72 ? 2.6 : 1;
+          state.downRateKbs = (180 + Math.random() * 680) * burst;
+          state.upRateKbs = (24 + Math.random() * 140) * (burst * 0.7);
+          state.sessionDownMb += state.downRateKbs / 1024;
+          state.sessionUpMb += state.upRateKbs / 1024;
+          state.monthlyGb += (state.downRateKbs + state.upRateKbs) / (1024 * 1024);
+          renderConnectTelemetry();
+          if (state.activeView === "account") renderAccount();
+        }, 1000);
+      }
+
+      function connectTo(serverId) {
+        clearTimeout(connectTimer);
+        state.activeServerId = serverId;
+        state.selectedServerId = serverId;
+        state.connState = "connecting";
+        const srv = findServer(serverId);
+        const proto = findProtocol(state.protocolId);
+        logActivity(`Connecting to ${srv.city}, ${srv.country} via ${proto.name}…`);
+        logEngine(`[sing-box-server-${state.activeSlot}.log] INF dial ${srv.code.toLowerCase()}-node.windscribe.com:${state.port === "Automatic" ? "443" : state.port}`);
+        renderAll();
+
+        connectTimer = setTimeout(() => {
+          state.connState = "connected";
+          state.durationSec = 0;
+          state.sessionDownMb = 0;
+          state.sessionUpMb = 0;
+          startTrafficLoop();
+          logActivity(`Connected to ${srv.city}, ${srv.country} (slot ${state.activeSlot.toUpperCase()})`, "ok");
+          logEngine(`[sing-box-server-${state.activeSlot}.log] INF slot-${state.activeSlot}: tunnel established (0 leaks, DNS hijacked)`);
+          renderAll();
+        }, 1050);
+      }
+
+      function disconnect(silent = false) {
+        clearTimeout(connectTimer);
+        stopTrafficLoop();
+        const wasConnected = state.connState === "connected";
+        state.connState = "disconnected";
+        state.downRateKbs = 0;
+        state.upRateKbs = 0;
+        if (!silent && wasConnected) {
+          logActivity("Disconnected tunnel cleanly.", "info");
+          logEngine(`[sing-box-server-${state.activeSlot}.log] INF slot-${state.activeSlot}: closed`);
+        }
+        renderAll();
+      }
+
+      function zeroDropSwitch(targetServerId) {
+        if (state.connState !== "connected") {
+          connectTo(targetServerId);
+          return;
+        }
+        clearTimeout(connectTimer);
+        const nextSlot = state.activeSlot === "a" ? "b" : "a";
+        const target = findServer(targetServerId);
+        state.connState = "switching";
+        logActivity(`Zero-drop switch started → ${target.city} (warming slot ${nextSlot.toUpperCase()})`, "warn");
+        logEngine(`[sing-box-server-${nextSlot}.log] INF warming slot-${nextSlot} for ${target.city} while slot-${state.activeSlot} carries traffic`);
+        renderAll();
+
+        connectTimer = setTimeout(() => {
+          state.activeSlot = nextSlot;
+          state.activeServerId = targetServerId;
+          state.selectedServerId = targetServerId;
+          state.connState = "connected";
+          logActivity(`Switched seamlessly to ${target.city}, ${target.country} (0 dropped packets)`, "ok");
+          logEngine(`[sing-box.log] INF front TUN routed to slot-${nextSlot}; old slot retired`);
+          showToast(`Switched to ${target.city} with zero tunnel drop.`);
+          renderAll();
+        }, 900);
+      }
+
+      function simulateFailover() {
+        if (!state.signedIn) setSignedIn(true);
+        if (state.connState !== "connected") {
+          showToast("Connect first to simulate an active tunnel failover.");
+          setView("connect");
+          return;
+        }
+        clearTimeout(connectTimer);
+        state.connState = "failover";
+        const cur = findServer(state.activeServerId);
+        const alt = getAllCities().find((c) => c.id !== cur.id && c.ping <= 60) || findServer("nl-ams");
+        logActivity(`Server ${cur.city} stopped responding — blocking traffic & failing over (attempt 1/3)…`, "warn");
+        logEngine(`[sing-box.log] WRN upstream heartbeat timeout on slot-${state.activeSlot}; leak guard engaged`);
+        showToast(`Upstream timeout on ${cur.city}. Failing over safely…`, true);
+        renderAll();
+
+        connectTimer = setTimeout(() => {
+          state.activeSlot = state.activeSlot === "a" ? "b" : "a";
+          state.activeServerId = alt.id;
+          state.selectedServerId = alt.id;
+          state.connState = "connected";
+          logActivity(`Failover recovered on ${alt.city}, ${alt.country} (slot ${state.activeSlot.toUpperCase()})`, "ok");
+          showToast(`Recovered on ${alt.city}, ${alt.country} without leaking traffic.`);
+          renderAll();
+        }, 1450);
+      }
+
+      function resetNetwork() {
+        disconnect(true);
+        state.durationSec = 0;
+        state.sessionDownMb = 0;
+        state.sessionUpMb = 0;
+        logActivity("Network reset: tunnel stopped and Windows DNS cache flushed.", "warn");
+        logEngine("[sing-box.log] INF Wintun adapter released; ipconfig /flushdns complete");
+        showToast("Tunnel stopped and DNS cache flushed.", true);
+        renderAll();
+      }
+
+      /* ===================================================================
+         CONNECTION QUALITY TEST (Manual Cloudflare probe)
+         =================================================================== */
+      function runQualityTest() {
+        if (state.quality.running) return;
+        $("qualityGrid").style.display = "grid";
+        state.quality.running = true;
+        state.quality.status = "Probing…";
+        renderConnect();
+        logActivity("Running manual Cloudflare quality probe (≤ 1 MB down, 0.5 MB up)…");
+
+        setTimeout(() => {
+          const srv = findServer(state.activeServerId);
+          const basePing = state.connState === "connected" ? srv.ping + 4 : Math.max(12, Math.round(srv.ping * 0.45));
+          const jitter = (1.2 + Math.random() * 4.5).toFixed(1);
+          const down = state.connState === "connected"
+            ? (115 + Math.random() * 190).toFixed(0)
+            : (240 + Math.random() * 180).toFixed(0);
+          const up = state.connState === "connected"
+            ? (52 + Math.random() * 88).toFixed(0)
+            : (110 + Math.random() * 90).toFixed(0);
+
+          state.quality = {
+            running: false,
+            ping: `${basePing} ms`,
+            jitter: `${jitter} ms`,
+            errors: "0",
+            down: `${down} Mbps`,
+            up: `${up} Mbps`,
+            status: "Good"
+          };
+          logActivity(`Quality test complete: ${basePing} ms ping, ${jitter} ms jitter, ${down}/${up} Mbps.`, "ok");
+          renderConnect();
+        }, 1250);
+      }
+
+      /* ===================================================================
+         SMART CONNECT SIMULATION
+         =================================================================== */
+      function toggleSmartTests() {
+        if (state.smartConnect.running) {
+          clearInterval(smartInterval);
+          smartInterval = null;
+          state.smartConnect.running = false;
+          state.smartConnect.progress = 0;
+          state.smartConnect.statusText = "Smart Connect test canceled.";
+          logActivity("Smart Connect probe canceled by user.", "warn");
+          renderServers();
+          return;
+        }
+
+        const pool = getSmartPool();
+        if (pool.length === 0) {
+          showToast("No servers match the selected Smart Connect scope.");
+          return;
+        }
+
+        state.smartConnect.running = true;
+        state.smartConnect.progress = 8;
+        state.smartConnect.statusText = `Probing ${pool.length} server(s) via gstatic.com/generate_204…`;
+        logActivity(`Smart Connect started (${state.smartConnect.scope} scope, ${pool.length} servers)`);
+        renderServers();
+
+        let step = 0;
+        smartInterval = setInterval(() => {
+          step += 1;
+          state.smartConnect.progress = Math.min(100, Math.round((step / 5) * 100));
+          if (step >= 5) {
+            clearInterval(smartInterval);
+            smartInterval = null;
+            state.smartConnect.running = false;
+            // Pick best scored server (lowest ping weighted)
+            const scored = pool.map((c) => {
+              const latencyScore = Math.max(0.1, 1 - c.ping / 240);
+              const stabilityScore = 0.88 + Math.random() * 0.12;
+              const throughputScore = 0.72 + Math.random() * 0.28;
+              const total = 0.40 * latencyScore + 0.35 * stabilityScore + 0.25 * throughputScore;
+              return { ...c, score: total };
+            }).sort((a, b) => b.score - a.score);
+
+            const winner = scored[0];
+            state.smartConnect.bestServerId = winner.id;
+            state.selectedServerId = winner.id;
+            state.smartConnect.statusText = `Best: ${winner.city} (${winner.ping} ms · score ${(winner.score * 100).toFixed(0)})`;
+            logActivity(`Smart Connect selected ${winner.city}, ${winner.country} (score ${(winner.score * 100).toFixed(0)}/100)`, "ok");
+            showToast(`Smart Connect recommends ${winner.city} (${winner.ping} ms).`);
+          }
+          renderServers();
+          renderConnect();
+        }, 320);
+      }
+
+      function getSmartPool() {
+        const all = getAllCities();
+        const cur = findServer(state.selectedServerId);
+        if (state.smartConnect.scope === "favorites") return all.filter((c) => c.fav);
+        if (state.smartConnect.scope === "country") return all.filter((c) => c.code === cur.code);
+        if (state.smartConnect.scope === "selected") return [cur];
+        return all;
+      }
+
+      /* ===================================================================
+         RENDERERS
+         =================================================================== */
+      function renderHeader() {
+        const shell = $("appShell");
+        shell.setAttribute("data-state", state.connState);
+        $("headerStatusChip").style.visibility = state.activeView === "connect" ? "hidden" : "visible";
+
+        const dot = $("headerStatusDot");
+        const txt = $("headerStatusText");
+        const srv = findServer(state.activeServerId);
+
+        dot.className = "status-dot";
+        if (state.connState === "connected") {
+          dot.classList.add("connected");
+          txt.textContent = srv.city;
+        } else if (state.connState === "connecting") {
+          dot.classList.add("busy");
+          txt.textContent = "Connecting…";
+        } else if (state.connState === "switching") {
+          dot.classList.add("busy");
+          txt.textContent = "Switching…";
+        } else if (state.connState === "failover") {
+          dot.classList.add("danger");
+          txt.textContent = "Failover…";
+        } else {
+          txt.textContent = "Not connected";
+        }
+      }
+
+      function renderConnectTelemetry() {
+        $("downRate").textContent = formatRate(state.downRateKbs);
+        $("upRate").textContent = formatRate(state.upRateKbs);
+        $("sessionDown").textContent = `Session: ${state.sessionDownMb.toFixed(1)} MB`;
+        $("sessionUp").textContent = `Session: ${state.sessionUpMb.toFixed(1)} MB`;
+        $("connDuration").textContent = formatDuration(state.durationSec);
+      }
+
+      function renderConnect() {
+        const activeSrv = findServer(state.activeServerId);
+        const selectedSrv = findServer(state.selectedServerId);
+        const proto = findProtocol(state.protocolId);
+
+        const displaySrv = state.connState === "connected" || state.connState === "switching" ? activeSrv : selectedSrv;
+
+        $("homeServerFlag").textContent = displaySrv.flag;
+        $("homeServerCity").textContent = displaySrv.city;
+        $("homeServerCountry").textContent = `${displaySrv.country} · ${state.connState === "connected" ? "Connected" : "Selected"}`;
+        const pingEl = $("homeServerPing");
+        pingEl.textContent = `${displaySrv.ping} ms`;
+        pingEl.className = `ping-tag mono ${pingClass(displaySrv.ping)}`;
+
+        // Hero labels
+        if (state.connState === "connected") {
+          $("orbLabel").textContent = "Disconnect";
+          $("heroStatus").textContent = "Protected";
+          $("heroSubtitle").textContent = `${proto.name}`;
+        } else if (state.connState === "connecting") {
+          $("orbLabel").textContent = "Cancel";
+          $("heroStatus").textContent = "Connecting…";
+          $("heroSubtitle").textContent = `Handshaking with ${activeSrv.city}…`;
+        } else if (state.connState === "switching") {
+          $("orbLabel").textContent = "Switching";
+          $("heroStatus").textContent = "Switching server…";
+          $("heroSubtitle").textContent = `Zero-drop swap · old slot still active`;
+        } else if (state.connState === "failover") {
+          $("orbLabel").textContent = "Recovering";
+          $("heroStatus").textContent = "Failover active";
+          $("heroSubtitle").textContent = `Traffic blocked while re-routing…`;
+        } else {
+          $("orbLabel").textContent = "Connect";
+          $("heroStatus").textContent = "Not connected";
+          $("heroSubtitle").textContent = `${proto.name}`;
+        }
+
+        // Zero-drop switch banner
+        const showZeroDrop = state.connState === "connected" && state.selectedServerId !== state.activeServerId;
+        $("zeroDropBanner").style.display = showZeroDrop ? "flex" : "none";
+        if (showZeroDrop) {
+          $("zeroDropTitle").textContent = `Switch to ${selectedSrv.city}`;
+        }
+
+        // Metadata
+        $("connProtocol").textContent = proto.name;
+        $("connPort").textContent = state.port === "Automatic" ? "443 (Auto)" : state.port;
+        renderConnectTelemetry();
+
+        // Quality
+        $("runQualityBtn").disabled = state.quality.running;
+        $("runQualityBtn").textContent = state.quality.running ? "Testing…" : "Test";
+        $("qPing").textContent = state.quality.ping;
+        $("qJitter").textContent = state.quality.jitter;
+        $("qErrors").textContent = state.quality.errors;
+        $("qDown").textContent = state.quality.down;
+        $("qUp").textContent = state.quality.up;
+        $("qStatus").textContent = state.quality.status;
+      }
+
+      function renderServers() {
+        const all = getAllCities();
+        const favCount = all.filter((c) => c.fav).length;
+        $("favCountCaption").textContent = `${favCount} favorite${favCount === 1 ? "" : "s"}`;
+
+        // Smart Connect panel
+        $("smartToggleBtn").setAttribute("aria-checked", String(state.smartConnect.enabled));
+        $("smartShortStatus").textContent = state.smartConnect.enabled
+          ? (state.smartConnect.running ? "Testing…" : `On · ${state.smartConnect.scope}`)
+          : "Off";
+        $("smartBody").style.display = state.smartConnect.enabled ? "flex" : "none";
+        $("smartDetailStatus").textContent = state.smartConnect.statusText;
+        $("runSmartTestsBtn").textContent = state.smartConnect.running ? "Cancel" : "Run tests";
+        $("smartProgressWrap").style.display = state.smartConnect.running ? "block" : "none";
+        $("smartProgressBar").style.width = `${state.smartConnect.progress}%`;
+
+        document.querySelectorAll("#smartScopeSeg .seg-btn").forEach((b) => {
+          b.classList.toggle("active", b.dataset.scope === state.smartConnect.scope);
+        });
+
+        // Sort & Favorites buttons
+        document.querySelectorAll("#serverSortSeg .seg-btn").forEach((b) => {
+          const selected = b.dataset.sort === state.serverSort;
+          b.classList.toggle("active", selected);
+          b.setAttribute("aria-selected", String(selected));
+        });
+
+        // Filter countries/cities first, then show a single list matching the chosen tab.
+        const q = state.serverSearch.trim().toLowerCase();
+        const matches = (city) => !q || city.country.toLowerCase().includes(q) || city.city.toLowerCase().includes(q);
+        const byName = (a,b) => a.country.localeCompare(b.country) || a.city.localeCompare(b.city);
+        const filtered = all.filter(matches).filter((c) => state.serverSort !== "fav" || c.fav);
+        const container = $("serverListContainer");
+        function cityRow(c, flat) {
+          const isSelected = state.selectedServerId === c.id;
+          const isActive = state.connState === "connected" && state.activeServerId === c.id;
+          return `<div class="city-row ${isSelected ? "selected" : ""}" data-select-city="${c.id}" role="button" tabindex="0">
+                    <div class="city-main">
+                      ${flat ? `<span class="flag-box">${c.flag}</span>` : `<span class="city-radio"></span>`}
+                      <div class="city-caption"><span style="font-weight:${isSelected ? "600" : "500"};">${c.city}</span>${flat ? `<span class="country-count">${c.country}</span>` : ""}</div>
+                      ${c.pro ? `<span class="badge badge-muted">Pro</span>` : ""}
+                      ${isActive ? `<span class="badge badge-ok">Live</span>` : ""}
+                    </div>
+                    <div style="display:flex; align-items:center; gap:5px;">
+                      <span class="ping-tag mono ${pingClass(c.ping)}">${c.ping} ms</span>
+                      <button class="star-btn ${c.fav ? "starred" : ""}" type="button" data-fav-city="${c.id}" aria-label="Toggle favorite ${c.city}">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="${c.fav ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                      </button>
+                    </div>
+                  </div>`;
+        }
+        if (!filtered.length) {
+          container.innerHTML = `<div class="card" style="text-align:center; padding:16px 10px; color:var(--text-muted);">${state.serverSort === "fav" && !q ? "No favorites yet. Tap a star on any server." : "No matching servers found."}</div>`;
+        } else if (state.serverSort !== "az") {
+          const cities = [...filtered].sort(state.serverSort === "ping" ? (a,b) => a.ping - b.ping || byName(a,b) : byName);
+          container.innerHTML = `<div class="country-group open flat-server-list"><div class="city-list">${cities.map(c => cityRow(c, true)).join("")}</div></div>`;
+        } else {
+          const groups = SERVERS.map(g => ({ ...g, cities: filtered.filter(c => c.code === g.code).sort((a,b) => a.city.localeCompare(b.city)) }))
+            .filter(g=>g.cities.length).sort((a,b)=>a.country.localeCompare(b.country));
+          container.innerHTML = groups.map(g => {
+            const open = !!q || state.openCountries.has(g.code);
+            const bestPing = Math.min(...g.cities.map(c=>c.ping));
+            return `<div class="country-group ${open ? "open" : ""}" data-country="${g.code}">
+                      <button class="country-row" type="button" data-toggle-country="${g.code}" aria-expanded="${open}">
+                        <div class="country-left"><span class="flag-box">${g.flag}</span><div><div class="country-name">${g.country}</div><div class="country-count">${g.cities.length} ${g.cities.length===1 ? "city" : "cities"}</div></div></div>
+                        <div class="country-right"><span class="ping-tag mono ${pingClass(bestPing)}">${bestPing} ms</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div>
+                      </button>${open ? `<div class="city-list">${g.cities.map(c=>cityRow(c,false)).join("")}</div>` : ""}
+                    </div>`;
+          }).join("");
+        }
+
+        // Sticky footer when user staged a server
+        const staged = findServer(state.selectedServerId);
+        const showStaged = state.connState !== "connected" || state.selectedServerId !== state.activeServerId;
+        $("stagedFooter").style.display = showStaged ? "flex" : "none";
+        if (showStaged) {
+          $("stagedFooterTitle").textContent = `${staged.flag} ${staged.city}, ${staged.country}`;
+          $("stagedFooterSub").textContent = state.connState === "connected"
+            ? "Ready for zero-drop switch"
+            : `${staged.ping} ms · Not connected yet`;
+          $("stagedFooterActionBtn").textContent = state.connState === "connected" ? "Switch server" : "Connect";
+        }
+      }
+
+      function renderSettings() {
+        const curProto = findProtocol(state.protocolId);
+        $("settingProtoSummary").textContent = `${curProto.name} · ${curProto.status.split("·")[0].trim()}`;
+
+        $("protocolList").innerHTML = PROTOCOLS.map((p) => {
+          const isSel = p.id === state.protocolId;
+          return `
+            <button class="proto-option ${isSel ? "selected" : ""}" type="button" data-proto="${p.id}" ${p.enabled ? "" : "disabled"}>
+              <div class="proto-option-top">
+                <span class="proto-option-name">${p.name}</span>
+                <span class="badge badge-${p.tone}">${p.status}</span>
+              </div>
+              <span class="proto-option-hint">${p.detail}</span>
+            </button>
+          `;
+        }).join("");
+
+        // Ports
+        $("settingPortSummary").textContent = state.port === "Automatic"
+          ? "Automatic (prefers tested port)"
+          : `Manual port ${state.port}`;
+        $("portPills").innerHTML = PORTS.map((pt) => `
+          <button class="port-pill ${pt === state.port ? "active" : ""}" type="button" data-port="${pt}">${pt}</button>
+        `).join("");
+
+        // Split tunnel
+        $("splitToggleBtn").setAttribute("aria-checked", String(state.splitTunnel.enabled));
+        const appCount = state.splitTunnel.apps.split(",").filter((s) => s.trim()).length;
+        const domCount = state.splitTunnel.domains.split(",").filter((s) => s.trim()).length;
+        $("settingSplitSummary").textContent = `${state.splitTunnel.enabled ? "On" : "Off"} · ${appCount} apps, ${domCount} domains`;
+
+        // Personal configs
+        $("settingConfigSummary").textContent = `${state.personalConfigs.length} profile${state.personalConfigs.length === 1 ? "" : "s"} (DPAPI)`;
+        $("personalConfigList").innerHTML = state.personalConfigs.length === 0
+          ? `<div class="hint-text">No personal configs imported yet.</div>`
+          : state.personalConfigs.map((cfg) => `
+              <div class="config-item">
+                <div style="min-width:0;">
+                  <div class="mono" style="font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis;">${cfg.name}</div>
+                  <div class="hint-text">${cfg.type}${cfg.active ? " · Active" : ""}</div>
+                </div>
+                <div style="display:flex; gap:5px;">
+                  <button class="btn-secondary btn-sm" type="button" data-use-cfg="${cfg.id}">${cfg.active ? "In use" : "Use"}</button>
+                  <button class="btn-secondary btn-sm" type="button" data-del-cfg="${cfg.id}" style="color:var(--danger);">Delete</button>
+                </div>
+              </div>
+            `).join("");
+
+        // Sharing
+        $("shareNetToggle").setAttribute("aria-checked", String(state.sharing.network));
+        $("shareLanToggle").setAttribute("aria-checked", String(state.sharing.lan));
+        $("settingSharingSummary").textContent = state.sharing.network
+          ? `Active · Port ${state.sharing.port}${state.sharing.lan ? " (LAN)" : ""}`
+          : `Off · Port ${state.sharing.port}`;
+
+        // Updates
+        $("betaToggleBtn").setAttribute("aria-checked", String(state.includeBeta));
+      }
+
+      function renderAccount() {
+        $("accountAvatar").textContent = (state.username[0] || "N").toUpperCase();
+        $("accountUsername").textContent = state.username;
+
+        if (state.planFreeDemo) {
+          $("accountPlanBadge").textContent = "Free 10 GB";
+          $("accountPlanBadge").className = "badge badge-warn";
+          $("subStatusVal").textContent = "Free Tier";
+          $("subRemainVal").textContent = "Resets in 9 days";
+          $("subExpiryVal").textContent = "Monthly quota";
+          $("dataPlanDetail").textContent = "6.4 / 10.0 GB";
+          $("monthlyUsageVal").textContent = "6.4 GB";
+          $("usageBarWrap").style.display = "block";
+          $("usageBarFill").style.width = "64%";
+          $("togglePlanDemoBtn").textContent = "Preview Pro";
+        } else {
+          $("accountPlanBadge").textContent = "Pro";
+          $("accountPlanBadge").className = "badge badge-ok";
+          $("subStatusVal").textContent = "Active (Windscribe Pro)";
+          $("subRemainVal").textContent = "248 days";
+          $("subExpiryVal").textContent = "Aug 28, 2027";
+          $("dataPlanDetail").textContent = "Unlimited";
+          $("monthlyUsageVal").textContent = `${state.monthlyGb.toFixed(1)} GB`;
+          $("usageBarWrap").style.display = "none";
+          $("togglePlanDemoBtn").textContent = "Preview Free cap";
+        }
+
+        $("accountSessionTotals").textContent = `↓ ${state.sessionDownMb.toFixed(1)} MB · ↑ ${state.sessionUpMb.toFixed(1)} MB`;
+      }
+
+      function buildRedactedReport(full = false) {
+        const srv = findServer(state.activeServerId);
+        const proto = findProtocol(state.protocolId);
+        const header = [
+          "=== NexVPN Diagnostic Report (Redacted) ===",
+          `App: NexVPN 0.1.0-beta.3 | OS: Windows 11 (24H2) | Admin: Yes`,
+          `Engine: sing-box 1.14.4 (present) | libcronet.dll (present)`,
+          `Tunnel: ${state.connState.toUpperCase()} | Slot: ${state.activeSlot.toUpperCase()}`,
+          `Server: ${srv.city}, ${srv.country} (${srv.ping} ms) | Endpoint: [ip]:${state.port === "Automatic" ? "443" : state.port}`,
+          `Protocol: ${proto.name} | Port: ${state.port}`,
+          `Protection: DNS hijack=ON, IPv6/AAAA reject=ON, Strict FW KillSwitch=DISABLED`,
+          `Split Tunnel: ${state.splitTunnel.enabled ? "ON" : "OFF"} | Sharing: ${state.sharing.network ? "ON" : "OFF"}`,
+          `Plan: ${state.planFreeDemo ? "Free 10 GB" : "Pro"} | Token: *** | LogDir: %USERPROFILE%\\AppData\\Roaming\\NexVPN`
+        ].join("\n");
+
+        if (!full) return header;
+        const act = state.activityLogs.map((l) => `[${l.ts}] [${l.level.toUpperCase()}] ${l.msg}`).join("\n");
+        const eng = state.engineLogs.join("\n");
+        return `${header}\n\n--- Activity (nexvpn.log) ---\n${act}\n\n--- Engine (sing-box.log) ---\n${eng}`;
+      }
+
+      function renderDiagnostics() {
+        document.querySelectorAll("#diagTabSeg .seg-btn").forEach((b) => {
+          b.classList.toggle("active", b.dataset.diag === state.diagTab);
+        });
+
+        const box = $("diagLogBox");
+        if (state.diagTab === "activity") {
+          box.innerHTML = state.activityLogs.map((l) => {
+            const cls = l.level === "ok" ? "log-line-ok" : l.level === "warn" ? "log-line-warn" : l.level === "err" ? "log-line-err" : "";
+            return `<div><span class="log-line-dim">[${l.ts}]</span> <span class="${cls}">${l.msg}</span></div>`;
+          }).join("");
+        } else if (state.diagTab === "engine") {
+          box.textContent = state.engineLogs.join("\n");
+        } else {
+          box.textContent = buildRedactedReport(false);
+        }
+        box.scrollTop = box.scrollHeight;
+      }
+
+      function renderAll() {
+        renderHeader();
+        renderConnect();
+        if (state.activeView === "servers") renderServers();
+        if (state.activeView === "settings") renderSettings();
+        if (state.activeView === "account") renderAccount();
+        if (state.activeView === "diagnostics") renderDiagnostics();
+      }
+
+      /* ===================================================================
+         CAPTCHA RENDERER
+         =================================================================== */
+      function renderCaptcha() {
+        const shieldSvg = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>';
+        const decoys = [
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>',
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>',
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 3 21 19 3 19"/></svg>'
+        ];
+        $("captchaGrid").innerHTML = Array.from({ length: 9 }, (_, i) => {
+          const isTarget = CAPTCHA_TARGETS.has(i);
+          const picked = captchaPicked.has(i);
+          return `<button class="captcha-tile ${picked ? "picked" : ""}" type="button" data-cap="${i}">${isTarget ? shieldSvg : decoys[i % decoys.length]}</button>`;
+        }).join("");
+      }
+
+      /* ===================================================================
+         EVENT LISTENERS
+         =================================================================== */
+      // Prototype toolbar
+      $("protoMainBtn").addEventListener("click", () => setSignedIn(true));
+      $("protoSignInBtn").addEventListener("click", () => setSignedIn(false));
+      $("protoThemeLight").addEventListener("click", () => applyTheme("light"));
+      $("protoThemeDark").addEventListener("click", () => applyTheme("dark"));
+      $("protoThemeSystem").addEventListener("click", () => applyTheme("system"));
+      $("protoFailoverBtn").addEventListener("click", simulateFailover);
+
+      // Header actions
+      $("headerStatusChip").addEventListener("click", () => setView("connect"));
+      $("headerThemeBtn").addEventListener("click", () => {
+        const resolved = resolveTheme(state.themeChoice);
+        applyTheme(resolved === "dark" ? "light" : "dark");
+      });
+      $("headerResetBtn").addEventListener("click", resetNetwork);
+
+      // Bottom Nav
+      $("bottomNav").addEventListener("click", (e) => {
+        const btn = e.target.closest(".nav-btn");
+        if (btn) setView(btn.dataset.view);
+      });
+
+      // Connect tab
+      $("powerOrbBtn").addEventListener("click", () => {
+        if (state.connState === "disconnected") {
+          connectTo(state.selectedServerId);
+        } else {
+          disconnect();
+        }
+      });
+      $("homeServerPill").addEventListener("click", () => setView("servers"));
+      $("zeroDropSwitchBtn").addEventListener("click", () => zeroDropSwitch(state.selectedServerId));
+      $("runQualityBtn").addEventListener("click", runQualityTest);
+
+      // Servers tab
+      $("refreshPingsBtn").addEventListener("click", () => {
+        $("refreshPingsIcon").classList.add("spin");
+        setTimeout(() => {
+          for (const g of SERVERS) {
+            for (const c of g.cities) {
+              const delta = Math.round((Math.random() - 0.5) * 12);
+              c.ping = Math.max(14, c.ping + delta);
+            }
+          }
+          $("refreshPingsIcon").classList.remove("spin");
+          logActivity("Refreshed server latency probes.");
+          renderAll();
+        }, 550);
+      });
+
+      $("smartToggleBtn").addEventListener("click", () => {
+        state.smartConnect.enabled = !state.smartConnect.enabled;
+        if (!state.smartConnect.enabled && state.smartConnect.running) toggleSmartTests();
+        renderServers();
+      });
+
+      $("smartScopeSeg").addEventListener("click", (e) => {
+        const btn = e.target.closest(".seg-btn");
+        if (!btn) return;
+        state.smartConnect.scope = btn.dataset.scope;
+        renderServers();
+      });
+
+      $("runSmartTestsBtn").addEventListener("click", toggleSmartTests);
+
+      $("serverSearchInput").addEventListener("input", (e) => {
+        state.serverSearch = e.target.value;
+        renderServers();
+      });
+
+      $("serverSortSeg").addEventListener("click", (e) => {
+        const btn = e.target.closest(".seg-btn");
+        if (!btn) return;
+        state.serverSort = btn.dataset.sort;
+        state.favoritesOnly = state.serverSort === "fav";
+        renderServers();
+      });
+
+
+      $("serverListContainer").addEventListener("click", (e) => {
+        const favBtn = e.target.closest("[data-fav-city]");
+        if (favBtn) {
+          e.stopPropagation();
+          const cid = favBtn.dataset.favCity;
+          for (const g of SERVERS) {
+            const c = g.cities.find((x) => x.id === cid);
+            if (c) c.fav = !c.fav;
+          }
+          renderServers();
+          return;
+        }
+
+        const toggleCountry = e.target.closest("[data-toggle-country]");
+        if (toggleCountry) {
+          const code = toggleCountry.dataset.toggleCountry;
+          if (state.openCountries.has(code)) state.openCountries.delete(code);
+          else state.openCountries.add(code);
+          renderServers();
+          return;
+        }
+
+        const cityRow = e.target.closest("[data-select-city]");
+        if (cityRow) {
+          state.selectedServerId = cityRow.dataset.selectCity;
+          renderServers();
+          renderConnect();
+        }
+      });
+
+      $("stagedFooterActionBtn").addEventListener("click", () => {
+        if (state.connState === "connected") {
+          zeroDropSwitch(state.selectedServerId);
+        } else {
+          connectTo(state.selectedServerId);
+        }
+        setView("connect");
+      });
+
+      // Settings accordions
+      document.querySelectorAll("#view-settings .setting-trigger").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const group = btn.closest(".settings-group");
+          group.classList.toggle("open");
+        });
+      });
+
+      $("protocolList").addEventListener("click", (e) => {
+        const opt = e.target.closest("[data-proto]");
+        if (!opt || opt.disabled) return;
+        state.protocolId = opt.dataset.proto;
+        logActivity(`Protocol set to ${findProtocol(state.protocolId).name}.`);
+        renderSettings();
+        renderConnect();
+      });
+
+      $("portPills").addEventListener("click", (e) => {
+        const pill = e.target.closest("[data-port]");
+        if (!pill) return;
+        state.port = pill.dataset.port;
+        logActivity(`Server port set to ${state.port}.`);
+        renderSettings();
+        renderConnect();
+      });
+
+      $("splitToggleBtn").addEventListener("click", () => {
+        state.splitTunnel.enabled = !state.splitTunnel.enabled;
+        renderSettings();
+      });
+
+      $("applySplitBtn").addEventListener("click", () => {
+        state.splitTunnel.apps = $("splitAppsInput").value.trim();
+        state.splitTunnel.domains = $("splitDomainsInput").value.trim();
+        state.splitTunnel.applied = true;
+        $("splitStatusText").textContent = state.splitTunnel.enabled ? "Rules applied to sing-box router" : "Saved (currently off)";
+        logActivity(`Split tunnel updated (${state.splitTunnel.enabled ? "enabled" : "disabled"}).`, "ok");
+        showToast("Split tunneling rules saved.");
+        renderSettings();
+      });
+
+      // Personal config modal & list
+      $("importConfigBtn").addEventListener("click", () => $("importModal").classList.add("open"));
+      $("closeImportModalBtn").addEventListener("click", () => $("importModal").classList.remove("open"));
+      $("importModal").addEventListener("click", (e) => {
+        if (e.target === $("importModal")) $("importModal").classList.remove("open");
+      });
+      $("presetWgBtn").addEventListener("click", () => { $("importFileName").value = "fra-custom-wg.conf"; });
+      $("presetOvpnBtn").addEventListener("click", () => { $("importFileName").value = "work-tcp.ovpn"; });
+      $("confirmImportBtn").addEventListener("click", () => {
+        const name = $("importFileName").value.trim();
+        if (!name || (!name.endsWith(".conf") && !name.endsWith(".ovpn"))) {
+          showToast("Enter a valid .conf or .ovpn filename.");
+          return;
+        }
+        const type = name.endsWith(".conf") ? "WireGuard" : "OpenVPN (stored)";
+        state.personalConfigs.push({ id: "cfg-" + Date.now(), name, type, active: false });
+        $("importModal").classList.remove("open");
+        $("personalConfigStatus").textContent = `Encrypted and imported ${name} via DPAPI.`;
+        logActivity(`Imported personal config ${name} (${type}).`, "ok");
+        renderSettings();
+      });
+
+      $("personalConfigList").addEventListener("click", (e) => {
+        const useBtn = e.target.closest("[data-use-cfg]");
+        if (useBtn) {
+          const cid = useBtn.dataset.useCfg;
+          state.personalConfigs.forEach((c) => { c.active = c.id === cid; });
+          state.protocolId = "personal";
+          const picked = state.personalConfigs.find((c) => c.id === cid);
+          showToast(`Selected personal config: ${picked.name}`);
+          renderSettings();
+          renderConnect();
+          return;
+        }
+        const delBtn = e.target.closest("[data-del-cfg]");
+        if (delBtn) {
+          const cid = delBtn.dataset.delCfg;
+          state.personalConfigs = state.personalConfigs.filter((c) => c.id !== cid);
+          renderSettings();
+        }
+      });
+
+      // Connection sharing
+      $("shareNetToggle").addEventListener("click", () => {
+        state.sharing.network = !state.sharing.network;
+        renderSettings();
+      });
+      $("shareLanToggle").addEventListener("click", () => {
+        state.sharing.lan = !state.sharing.lan;
+        renderSettings();
+      });
+      $("applySharingBtn").addEventListener("click", () => {
+        const portNum = parseInt($("sharePortInput").value, 10);
+        if (isNaN(portNum) || portNum < 1024 || portNum > 65535) {
+          $("sharingStatusText").textContent = "Port must be between 1024 and 65535.";
+          return;
+        }
+        state.sharing.port = portNum;
+        state.sharing.applied = true;
+        $("sharingStatusText").textContent = state.sharing.network
+          ? `Listening on port ${portNum}${state.sharing.lan ? " (LAN allowed)" : " (local)"}`
+          : "Sharing disabled";
+        logActivity(`Connection sharing updated (port ${portNum}).`, "ok");
+        showToast("Connection sharing settings applied.");
+        renderSettings();
+      });
+
+      // Updates
+      $("betaToggleBtn").addEventListener("click", () => {
+        state.includeBeta = !state.includeBeta;
+        renderSettings();
+      });
+      $("checkUpdatesBtn").addEventListener("click", () => {
+        $("checkUpdatesBtn").disabled = true;
+        $("checkUpdatesBtn").textContent = "Checking…";
+        setTimeout(() => {
+          $("checkUpdatesBtn").disabled = false;
+          $("checkUpdatesBtn").textContent = "Check";
+          const channel = state.includeBeta ? "beta" : "stable";
+          $("updateStatusText").textContent = `Up to date on ${channel} channel (v0.1.0-beta.3). Publisher cert not yet pinned.`;
+          logActivity(`Checked GitHub Releases (sanyzrn/NexVPN, ${channel}): up to date.`);
+        }, 700);
+      });
+
+      // Account tab
+      $("togglePlanDemoBtn").addEventListener("click", () => {
+        state.planFreeDemo = !state.planFreeDemo;
+        renderAccount();
+      });
+
+      $("accountThemeSeg").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-theme-choice]");
+        if (btn) applyTheme(btn.dataset.themeChoice);
+      });
+
+      $("signOutBtn").addEventListener("click", () => {
+        disconnect(true);
+        setSignedIn(false);
+        logActivity("Signed out; local session cleared.");
+      });
+
+      // Diagnostics tab
+      $("diagTabSeg").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-diag]");
+        if (!btn) return;
+        state.diagTab = btn.dataset.diag;
+        renderDiagnostics();
+      });
+
+      $("diagRefreshBtn").addEventListener("click", () => {
+        logActivity("Refreshed diagnostic buffers.");
+        renderDiagnostics();
+      });
+
+      $("diagFolderBtn").addEventListener("click", () => {
+        showToast("Log folder path: %APPDATA%\\NexVPN (simulated)");
+      });
+
+      $("copyShortReportBtn").addEventListener("click", () => {
+        copyToClipboard(buildRedactedReport(false)).then(() => {
+          showToast("Copied redacted short report to clipboard.");
+        });
+      });
+
+      $("copyFullReportBtn").addEventListener("click", () => {
+        copyToClipboard(buildRedactedReport(true)).then(() => {
+          showToast("Copied full redacted report + logs to clipboard.");
+        });
+      });
+
+      // Toast actions
+      $("toastCloseBtn").addEventListener("click", hideToast);
+      $("toastDetailsBtn").addEventListener("click", () => {
+        hideToast();
+        setView("diagnostics");
+      });
+
+      // Sign-in Layer
+      $("togglePassBtn").addEventListener("click", () => {
+        const inp = $("signInPass");
+        inp.type = inp.type === "password" ? "text" : "password";
+      });
+
+      $("signInLogFolderBtn").addEventListener("click", () => {
+        showToast("Log folder: %APPDATA%\\NexVPN (simulated)");
+      });
+
+      $("previewCaptchaBtn").addEventListener("click", () => {
+        captchaPicked.clear();
+        renderCaptcha();
+        $("signInForm").style.display = "none";
+        $("captchaBox").classList.add("active");
+      });
+
+      $("captchaGrid").addEventListener("click", (e) => {
+        const tile = e.target.closest("[data-cap]");
+        if (!tile) return;
+        const idx = Number(tile.dataset.cap);
+        if (captchaPicked.has(idx)) captchaPicked.delete(idx);
+        else captchaPicked.add(idx);
+        renderCaptcha();
+      });
+
+      $("captchaCancelBtn").addEventListener("click", () => {
+        $("captchaBox").classList.remove("active");
+        $("signInForm").style.display = "flex";
+      });
+
+      $("captchaVerifyBtn").addEventListener("click", () => {
+        const ok = captchaPicked.size === CAPTCHA_TARGETS.size && [...CAPTCHA_TARGETS].every((i) => captchaPicked.has(i));
+        if (!ok) {
+          showToast("Select all 3 shield icons to pass CAPTCHA.");
+          return;
+        }
+        const user = $("signInUser").value.trim() || "sanyzrn_demo";
+        state.username = user;
+        setSignedIn(true);
+        logActivity(`Signed in as ${user} after CAPTCHA verification.`, "ok");
+        showToast(`Signed in as ${user}.`);
+        renderAll();
+      });
+
+      $("signInForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const user = $("signInUser").value.trim();
+        const pass = $("signInPass").value.trim();
+        const err = $("signInError");
+        if (!user || !pass) {
+          err.textContent = "Enter both your Windscribe username and password.";
+          err.classList.add("visible");
+          const form = $("signInForm");
+          form.classList.remove("shake");
+          void form.offsetWidth;
+          form.classList.add("shake");
+          return;
+        }
+        err.classList.remove("visible");
+        $("signInSubmitBtn").disabled = true;
+        $("signInSubmitBtn").textContent = "Signing in…";
+        setTimeout(() => {
+          $("signInSubmitBtn").disabled = false;
+          $("signInSubmitBtn").textContent = "Sign in";
+          state.username = user;
+          setSignedIn(true);
+          logActivity(`Signed in as ${user} via Windscribe API.`, "ok");
+          showToast(`Signed in as ${user}.`);
+          renderAll();
+        }, 650);
+      });
+
+      /* ===================================================================
+         INIT
+         =================================================================== */
+      try {
+        const saved = localStorage.getItem("nexvpn_proto_theme");
+        if (saved === "light" || saved === "dark" || saved === "system") state.themeChoice = saved;
+      } catch (_) {}
+
+      applyTheme(state.themeChoice);
+      renderAll();
+    })();
+  </script>
+</body>
+</html>

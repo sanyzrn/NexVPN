@@ -1,0 +1,34 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Go
+core/bin/
+core/*.exe
+*.test
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/.pub-cache/
+app/.pub/
+app/android/.gradle/
+app/android/local.properties
+app/android/app/libs/*.aar
+app/windows/flutter/ephemeral/
+app/windows/runner/Debug/
+app/windows/runner/Release/
+*.iml
+
+# Misc
+*.log
+/tmp/
+
+# Tooling
+.freebuff/
+tmp_login.json
