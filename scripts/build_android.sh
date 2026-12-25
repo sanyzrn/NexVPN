@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIBS="$ROOT/app/android/app/libs"
 
-if [ ! -f "$LIBS/libbox.aar" ] || [ ! -f "$LIBS/nexvpn-core.aar" ]; then
+if [ ! -f "$LIBS/nexvpn-core.aar" ]; then
     "$ROOT/scripts/build_core_android.sh"
 fi
 

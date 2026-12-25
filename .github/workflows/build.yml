@@ -28,8 +28,6 @@ jobs:
           path: app/build/windows/x64/runner/Release/
 
   android:
-    # Native libbox/nexvpn-core AARs and the Kotlin bridge have not been built
-    # or tested by the author yet (no gomobile/device run). Treat as unverified.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

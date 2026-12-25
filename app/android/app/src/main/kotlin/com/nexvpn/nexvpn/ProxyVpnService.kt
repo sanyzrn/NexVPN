@@ -5,6 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -21,30 +25,77 @@ import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.PlatformUser
+import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
+import java.io.File
+import java.net.NetworkInterface
+import java.util.UUID
 import java.util.concurrent.Executors
 import io.nekohasekai.libbox.Notification as LibboxNotification
 
 /**
  * Android VpnService backed by sing-box's libbox v1.14.4 CommandServer.
  *
- * The sing-box config arrives in memory via an Intent extra and is handed
- * directly to [CommandServer.startOrReloadService]; it is never written to
- * disk or logged. The app excludes its own package from the tunnel so the
- * core's proxy sockets and the Dart probe never loop back into the TUN.
+ * The sing-box config arrives in memory via an Intent extra and is passed
+ * directly to [CommandServer.startOrReloadService]. Because libbox writes a
+ * transient `configuration.json` snapshot inside its base directory, this
+ * service immediately deletes that file after starting and on shutdown so
+ * proxy credentials do not remain on disk. The app excludes its own package
+ * from the tunnel so proxy sockets and the probe never loop back into TUN.
  */
 class ProxyVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var server: CommandServer? = null
     private val worker = Executors.newSingleThreadExecutor()
     private var tunFd: ParcelFileDescriptor? = null
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var stopping = false
+
+    private fun baseDir(): File = File(noBackupFilesDir, "libbox")
+    private fun tempDir(): File = File(cacheDir, "libbox")
+
+    private fun ensureLibboxSetup() {
+        val base = baseDir()
+        val temp = tempDir()
+        base.mkdirs()
+        temp.mkdirs()
+        synchronized(setupLock) {
+            if (libboxInitialized) return
+            val opts = SetupOptions().apply {
+                basePath = base.absolutePath
+                workingPath = base.absolutePath
+                tempPath = temp.absolutePath
+                fixAndroidStack = true
+                commandServerSecret = UUID.randomUUID().toString()
+                crashReportSource = "NexVPN"
+                debug = false
+            }
+            Libbox.setup(opts)
+            libboxInitialized = true
+        }
+    }
+
+    private fun scrubConfigSnapshot() {
+        try {
+            val base = baseDir()
+            val snapshot = File(base, "configuration.json")
+            if (snapshot.exists()) snapshot.delete()
+            val crashDir = File(base, "crash_reports")
+            if (crashDir.exists()) crashDir.deleteRecursively()
+        } catch (_: Throwable) {
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || intent.action == ACTION_STOP) {
-            shutdown()
+            stopping = true
+            shutdown("command")
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -55,17 +106,45 @@ class ProxyVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             stopSelf()
             return START_NOT_STICKY
         }
+        stopping = false
         startForeground(NOTIFICATION_ID, buildNotification())
         worker.execute {
             try {
+                if (stopping) return@execute
+                ensureLibboxSetup()
+                val current = server
+                if (current != null) {
+                    current.startOrReloadService(config, OverrideOptions())
+                    scrubConfigSnapshot()
+                    if (!stopping) {
+                        TunnelBridge.onStarted()
+                    }
+                    return@execute
+                }
                 val commandServer = Libbox.newCommandServer(this, this)
                 commandServer.start()
                 commandServer.startOrReloadService(config, OverrideOptions())
+                scrubConfigSnapshot()
+                if (stopping) {
+                    try {
+                        commandServer.closeService()
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        commandServer.close()
+                    } catch (_: Throwable) {
+                    }
+                    return@execute
+                }
                 server = commandServer
                 TunnelBridge.onStarted()
             } catch (t: Throwable) {
-                TunnelBridge.onFailed(t.message ?: "core start failed")
-                shutdown()
+                scrubConfigSnapshot()
+                if (!stopping) {
+                    TunnelBridge.onFailed(t.message ?: "core start failed")
+                }
+                shutdown("error")
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
         }
@@ -73,18 +152,22 @@ class ProxyVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     override fun onRevoke() {
-        shutdown()
+        stopping = true
+        shutdown("revoked")
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        shutdown()
+        stopping = true
+        shutdown("destroyed")
+        worker.shutdownNow()
         super.onDestroy()
     }
 
     @Synchronized
-    private fun shutdown() {
+    private fun shutdown(reason: String) {
         val current = server
         server = null
         try {
@@ -100,7 +183,9 @@ class ProxyVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         } catch (_: Throwable) {
         }
         tunFd = null
-        TunnelBridge.onStopped()
+        unregisterDefaultNetworkCallback()
+        scrubConfigSnapshot()
+        TunnelBridge.onStopped(reason)
     }
 
     private fun buildNotification(): Notification {
@@ -148,31 +233,35 @@ class ProxyVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         if (prepare(this) != null) throw IllegalStateException("missing vpn permission")
         val builder = Builder()
             .setSession("NexVPN")
-            .setMtu(options.getMTU())
+            .setMtu(options.mtu)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
         try {
             builder.addDisallowedApplication(packageName)
         } catch (_: Throwable) {
         }
 
-        val inet4 = options.getInet4Address()
+        val inet4 = options.inet4Address
         var hasV4 = false
+        var selectedAddr: String? = null
         while (inet4.hasNext()) {
             val prefix = inet4.next()
-            builder.addAddress(prefix.address, prefix.prefix)
+            val addr = prefix.address()
+            val bits = prefix.prefix()
+            builder.addAddress(addr, bits)
+            if (selectedAddr == null) selectedAddr = "$addr/$bits"
             hasV4 = true
         }
-        val inet6 = options.getInet6Address()
+        val inet6 = options.inet6Address
         var hasV6 = false
         while (inet6.hasNext()) {
             val prefix = inet6.next()
-            builder.addAddress(prefix.address, prefix.prefix)
+            builder.addAddress(prefix.address(), prefix.prefix())
             hasV6 = true
         }
 
-        if (options.getAutoRoute()) {
+        if (options.autoRoute) {
             try {
-                val dns = options.getDNSServerAddress()
+                val dns = options.dnsServerAddress
                 while (dns.hasNext()) builder.addDnsServer(dns.next())
             } catch (_: Throwable) {
             }
@@ -184,6 +273,9 @@ class ProxyVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             ?: throw IllegalStateException("VpnService.Builder.establish returned null")
         tunFd?.close()
         tunFd = pfd
+        if (selectedAddr != null) {
+            TunnelBridge.onTunSelected(selectedAddr)
+        }
         return pfd.detachFd()
     }
 
@@ -196,9 +288,65 @@ class ProxyVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     ): ConnectionOwner? = null
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+        if (listener == null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        unregisterDefaultNetworkCallback()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                notifyInterface(cm, network, listener)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                notifyInterface(cm, network, listener)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                notifyInterface(cm, network, listener)
+            }
+
+            override fun onLost(network: Network) {
+                listener.updateDefaultInterface("", -1, false, false)
+            }
+        }
+        defaultNetworkCallback = cb
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (_: Throwable) {
+            defaultNetworkCallback = null
+        }
+    }
+
+    private fun notifyInterface(
+        cm: ConnectivityManager,
+        network: Network,
+        listener: InterfaceUpdateListener,
+    ) {
+        try {
+            val lp = cm.getLinkProperties(network) ?: return
+            val name = lp.interfaceName ?: return
+            val caps = cm.getNetworkCapabilities(network)
+            val isMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+            val index = try {
+                NetworkInterface.getByName(name)?.index ?: -1
+            } catch (_: Throwable) {
+                -1
+            }
+            listener.updateDefaultInterface(name, index, isMetered, false)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterDefaultNetworkCallback() {
+        val cb = defaultNetworkCallback ?: return
+        defaultNetworkCallback = null
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
+        }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+        unregisterDefaultNetworkCallback()
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator? = null
@@ -256,7 +404,9 @@ class ProxyVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     // --- CommandServerHandler ---
 
     override fun serviceStop() {
-        shutdown()
+        stopping = true
+        shutdown("service_stop")
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -284,5 +434,9 @@ class ProxyVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         const val EXTRA_CONFIG = "config"
         private const val CHANNEL_ID = "nexvpn_tunnel"
         private const val NOTIFICATION_ID = 4201
+        private val setupLock = Any()
+
+        @Volatile
+        private var libboxInitialized = false
     }
 }

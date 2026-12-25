@@ -2,11 +2,11 @@ package com.nexvpn.nexvpn
 
 import android.content.Intent
 import android.net.VpnService
-import android.os.Bundle
-import com.nexvpn.mobile.Mobile
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import io.nekohasekai.mobile.Mobile
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -15,13 +15,22 @@ class MainActivity : FlutterActivity() {
     private var pendingConfig: String? = null
     private var pendingStartResult: MethodChannel.Result? = null
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-    }
-
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.nexvpn/tunnel")
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        EventChannel(messenger, "com.nexvpn/tunnel_events")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    TunnelBridge.setEventSink(events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    TunnelBridge.setEventSink(null)
+                }
+            })
+
+        MethodChannel(messenger, "com.nexvpn/tunnel")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "start" -> handleStart(call.argument<String>("config"), result)
@@ -36,6 +45,7 @@ class MainActivity : FlutterActivity() {
                         call.argument<String>("probeConfig") ?: "",
                         call.argument<String>("targetHost") ?: "cp.cloudflare.com",
                         call.argument<Int>("timeoutMs") ?: 8000,
+                        call.argument<Boolean>("detailed") ?: false,
                         result,
                     )
                     else -> result.notImplemented()
@@ -50,6 +60,7 @@ class MainActivity : FlutterActivity() {
         }
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
+            pendingStartResult?.error("tunnel_start_failed", "superseded by new start request", null)
             pendingConfig = config
             pendingStartResult = result
             @Suppress("DEPRECATION")
@@ -87,19 +98,34 @@ class MainActivity : FlutterActivity() {
         probeConfig: String,
         targetHost: String,
         timeoutMs: Int,
+        detailed: Boolean,
         result: MethodChannel.Result,
     ) {
         executor.execute {
             try {
-                val json = Mobile.probeProxyJSON(probeConfig, targetHost, timeoutMs)
+                val json = if (detailed) {
+                    Mobile.probeProxyDetailedJSON(probeConfig, targetHost, timeoutMs)
+                } else {
+                    Mobile.probeProxyJSON(probeConfig, targetHost, timeoutMs)
+                }
                 val obj = JSONObject(json)
                 val map = hashMapOf<String, Any?>(
                     "ok" to obj.optBoolean("ok"),
                     "status" to obj.optString("status"),
-                    "rtt_ms" to obj.optLong("rtt_ms"),
-                    "http_status" to obj.optInt("http_status"),
-                    "error" to obj.optString("error"),
-                    "target" to obj.optString("target"),
+                    "rtt_ms" to if (obj.has("rtt_ms")) obj.optLong("rtt_ms") else null,
+                    "total_ms" to if (obj.has("total_ms")) obj.optLong("total_ms") else null,
+                    "establish_ms" to if (obj.has("establish_ms")) obj.optLong("establish_ms") else null,
+                    "dns_ms" to if (obj.has("dns_ms")) obj.optLong("dns_ms") else null,
+                    "tcp_ms" to if (obj.has("tcp_ms")) obj.optLong("tcp_ms") else null,
+                    "proxy_tls_ms" to if (obj.has("proxy_tls_ms")) obj.optLong("proxy_tls_ms") else null,
+                    "proxy_auth_ms" to if (obj.has("proxy_auth_ms")) obj.optLong("proxy_auth_ms") else null,
+                    "target_tls_ms" to if (obj.has("target_tls_ms")) obj.optLong("target_tls_ms") else null,
+                    "http_ms" to if (obj.has("http_ms")) obj.optLong("http_ms") else null,
+                    "warm_rtt_ms" to if (obj.has("warm_rtt_ms")) obj.optLong("warm_rtt_ms") else null,
+                    "rtt_is_warm" to obj.optBoolean("rtt_is_warm"),
+                    "http_status" to if (obj.has("http_status")) obj.optInt("http_status") else null,
+                    "error" to if (obj.has("error")) obj.optString("error") else null,
+                    "target" to if (obj.has("target")) obj.optString("target") else null,
                 )
                 runOnUiThread { result.success(map) }
             } catch (t: Throwable) {
@@ -111,6 +137,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        pendingStartResult = null
+        pendingConfig = null
+        TunnelBridge.setEventSink(null)
+        TunnelBridge.cancelPendingStart()
         executor.shutdown()
         super.onDestroy()
     }
