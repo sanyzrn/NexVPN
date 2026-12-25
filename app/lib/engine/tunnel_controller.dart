@@ -182,66 +182,51 @@ class TunnelController {
     }
     if (gen != _opGen) return;
 
+    final siblingHosts = candidates.map((c) => c.hostname).toList(growable: false);
     AppError? lastError;
-    for (final candidate in candidates) {
+    // Try starting the pooled tunnel (all unlocked same-DC siblings via
+    // urltest) so failover stays inside one TUN/VPN without restarting it.
+    // On HTTP 407, refresh credentials once and retry; on elevation cancelled
+    // or non-failover errors, stop immediately.
+    var refreshed = false;
+    while (true) {
       if (gen != _opGen) return;
-      _node = candidate;
+      _node = node;
       _notify();
-      var refreshed = false;
-      while (true) {
+      try {
+        await _startAndProbe(gen, node, credentials, siblingHosts);
         if (gen != _opGen) return;
-        try {
-          await _startAndProbe(gen, candidate, credentials);
-          if (gen != _opGen) return;
-          _activeHost = candidate.hostname;
-          _state = TunnelState.connected;
-          _error = null;
-          _logger?.info(
-            'connected host=${candidate.hostname} '
-            'rtt=${_probe?.rttMs}ms warm=${_probe?.rttIsWarm == true} '
-            'total=${_probe?.totalMs ?? _probe?.rttMs}ms',
-          );
-          _notify();
-          return;
-        } on AppError catch (err) {
-          if (gen != _opGen) return;
-          if (err.code == AppErrorCode.proxyAuthRequired) {
-            if (!refreshed) {
-              refreshed = true;
-              _logger?.warn('proxy returned 407; refreshing credentials once');
-              try {
-                credentials = await _loadCredentials(session, forceRefresh: true);
-              } on AppError catch (refreshErr) {
-                if (gen != _opGen) return;
-                await _safeStop();
-                _fail(refreshErr);
-                return;
-              }
-              continue;
-            }
-            lastError = err;
-            await _safeStop();
-            _fail(lastError);
+        _activeHost = node.hostname;
+        _state = TunnelState.connected;
+        _error = null;
+        _logger?.info(
+          'connected host=${node.hostname} pool=${siblingHosts.length} '
+          'rtt=${_probe?.rttMs}ms warm=${_probe?.rttIsWarm == true} '
+          'total=${_probe?.totalMs ?? _probe?.rttMs}ms',
+        );
+        _notify();
+        return;
+      } on AppError catch (err) {
+        if (gen != _opGen) return;
+        if (err.code == AppErrorCode.proxyAuthRequired && !refreshed) {
+          refreshed = true;
+          _logger?.warn('proxy returned 407; refreshing credentials once');
+          await _safeStop();
+          try {
+            credentials = await _loadCredentials(session, forceRefresh: true);
+          } on AppError catch (refreshErr) {
+            if (gen != _opGen) return;
+            _fail(refreshErr);
             return;
           }
-          lastError = err;
-          if (_isFailoverError(err)) {
-            _logger?.warn(
-              'probe failed (${err.code.name}); trying next host in datacenter',
-            );
-            await _safeStop();
-            break;
-          }
-          await _safeStop();
-          _fail(err);
-          return;
+          continue;
         }
+        lastError = err;
+        await _safeStop();
+        _fail(lastError);
+        return;
       }
     }
-
-    if (gen != _opGen) return;
-    await _safeStop();
-    _fail(lastError ?? const AppError(AppErrorCode.coreStartFailed));
   }
 
   Future<ProxyCredentials> _loadCredentials(
@@ -259,18 +244,21 @@ class TunnelController {
     int gen,
     ServerNode node,
     ProxyCredentials credentials,
+    List<String> siblingHostnames,
   ) async {
     final configJson = _configBuilder.buildJson(
       hostname: node.hostname,
       username: credentials.username,
       password: credentials.password,
+      siblingHostnames: siblingHostnames,
     );
     final probeConfigJson = _configBuilder.buildProbeJson(
       hostname: node.hostname,
       username: credentials.username,
       password: credentials.password,
+      siblingHostnames: siblingHostnames,
     );
-    _logger?.info('starting core for host=${node.hostname}');
+    _logger?.info('starting core for host=${node.hostname} pool=${siblingHostnames.length}');
     _intentionalStop = true;
     try {
       await _engine.start(configJson, probeConfigJson: probeConfigJson);
@@ -306,11 +294,6 @@ class TunnelController {
         return AppError(AppErrorCode.probeFailed, detail: result.error);
     }
   }
-
-  bool _isFailoverError(AppError error) =>
-      error.code == AppErrorCode.probeTimeout ||
-      error.code == AppErrorCode.probeFailed ||
-      error.code == AppErrorCode.tlsError;
 
   /// Manual re-check while connected. When [detailed] is true, runs the
   /// full per-phase timing breakdown (DNS, TCP, proxy TLS, auth, target TLS,

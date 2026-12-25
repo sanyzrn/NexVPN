@@ -8,12 +8,16 @@ import '../core/logging/redacted_logger.dart';
 
 /// Windows engine: drives `singbox-core.exe` over stdin/stdout.
 ///
-/// The config is written to stdin only (never to disk or CLI args).
-/// The core must run elevated to create the WinTUN interface.
+/// The GUI stays unelevated. When [probeConfigJson] is provided, an unelevated
+/// `--precheck` validates reachability and proxy auth before triggering the
+/// UAC prompt so bad credentials never prompt for admin or touch routes.
+/// The elevated core receives config JSON strictly in memory over an
+/// ACL-protected Named Pipe relay.
 class WindowsTunnelEngine implements TunnelEngine {
   WindowsTunnelEngine({RedactedLogger? logger}) : _logger = logger;
 
   static final RegExp _safeProbeHost = RegExp(r'^[A-Za-z0-9._:\-\[\]]+$');
+  static final RegExp _ansiEscape = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
 
   final RedactedLogger? _logger;
   final StreamController<EngineEvent> _events = StreamController<EngineEvent>.broadcast();
@@ -29,6 +33,9 @@ class WindowsTunnelEngine implements TunnelEngine {
 
   @override
   Future<bool> isAvailable() async => (await resolveCorePath()) != null;
+
+  static String _sanitizeLine(String raw) =>
+      RedactedLogger.redact(raw.replaceAll(_ansiEscape, '')).trim();
 
   static Future<String?> resolveCorePath() async {
     final candidates = <String>[];
@@ -47,6 +54,91 @@ class WindowsTunnelEngine implements TunnelEngine {
     return null;
   }
 
+  Future<void> _runPrecheck(String corePath, String probeConfigJson) async {
+    _logger?.info('running unelevated precheck');
+    final Process proc;
+    try {
+      proc = await Process.start(corePath, const <String>['--precheck'], runInShell: false);
+    } catch (err) {
+      throw AppError(AppErrorCode.coreUnavailable, detail: _sanitizeLine(err.toString()));
+    }
+    ProbeResult? probeResult;
+    AppError? coreError;
+
+    final stderrDone = proc.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+          final safe = _sanitizeLine(line);
+          if (safe.isNotEmpty) _logger?.warn('precheck: $safe');
+        }, onError: (_) {})
+        .asFuture<void>()
+        .catchError((_) {});
+
+    final stdoutDone = proc.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+          if (line.trim().isEmpty) return;
+          try {
+            final decoded = jsonDecode(line);
+            if (decoded is! Map) return;
+            final map = Map<String, dynamic>.from(decoded);
+            if (map['event'] == 'probe' && map['probe'] is Map) {
+              probeResult = ProbeResult.fromJson(Map<String, dynamic>.from(map['probe'] as Map));
+            } else if (map['event'] == 'error') {
+              coreError = _mapCoreError(
+                (map['code'] ?? '').toString(),
+                (map['message'] ?? '').toString(),
+              );
+            }
+          } catch (_) {
+            final safe = _sanitizeLine(line);
+            if (safe.isNotEmpty) _logger?.warn('precheck: $safe');
+          }
+        }, onError: (_) {})
+        .asFuture<void>()
+        .catchError((_) {});
+
+    try {
+      proc.stdin.writeln(probeConfigJson);
+      await proc.stdin.flush();
+      await proc.stdin.close();
+    } catch (_) {
+      proc.kill();
+      throw const AppError(AppErrorCode.coreStartFailed, detail: 'precheck stdin failed');
+    }
+
+    try {
+      await proc.exitCode.timeout(const Duration(seconds: 20));
+      await Future.wait(<Future<void>>[stdoutDone, stderrDone]).timeout(const Duration(seconds: 2));
+    } on TimeoutException {
+      proc.kill();
+      throw const AppError(AppErrorCode.probeTimeout, detail: 'precheck timed out');
+    }
+
+    if (probeResult != null) {
+      final res = probeResult!;
+      if (res.ok) {
+        _logger?.info('precheck passed rtt=${res.rttMs}ms total=${res.totalMs}ms');
+        return;
+      }
+      switch (res.status) {
+        case ProbeStatus.proxyAuthRequired:
+          throw AppError(AppErrorCode.proxyAuthRequired, detail: res.error);
+        case ProbeStatus.tlsError:
+          throw AppError(AppErrorCode.tlsError, detail: res.error);
+        case ProbeStatus.timeout:
+          throw AppError(AppErrorCode.probeTimeout, detail: res.error);
+        case ProbeStatus.connectFailed:
+        case ProbeStatus.ok:
+          throw AppError(AppErrorCode.probeFailed, detail: res.error);
+      }
+    }
+    if (coreError != null) throw coreError!;
+    throw const AppError(AppErrorCode.probeFailed, detail: 'precheck failed without result');
+  }
+
   @override
   Future<void> start(String configJson, {String? probeConfigJson}) async {
     await stop();
@@ -54,13 +146,17 @@ class WindowsTunnelEngine implements TunnelEngine {
     if (corePath == null) {
       throw const AppError(AppErrorCode.coreUnavailable, detail: 'singbox-core.exe not found');
     }
+    if (probeConfigJson != null && probeConfigJson.isNotEmpty) {
+      await _runPrecheck(corePath, probeConfigJson);
+    }
+
     _startedOk = false;
     _stopping = false;
     final Process process;
     try {
       process = await Process.start(corePath, const <String>[], runInShell: false);
     } catch (err) {
-      throw AppError(AppErrorCode.coreUnavailable, detail: RedactedLogger.redact(err.toString()));
+      throw AppError(AppErrorCode.coreUnavailable, detail: _sanitizeLine(err.toString()));
     }
     _process = process;
     _startCompleter = Completer<void>();
@@ -69,8 +165,8 @@ class WindowsTunnelEngine implements TunnelEngine {
     process.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(
       (line) {
         if (_process != process) return;
-        final safe = RedactedLogger.redact(line);
-        if (safe.trim().isNotEmpty) _logger?.warn('core: $safe');
+        final safe = _sanitizeLine(line);
+        if (safe.isNotEmpty) _logger?.warn('core: $safe');
       },
       onError: (_) {},
     );
@@ -91,7 +187,8 @@ class WindowsTunnelEngine implements TunnelEngine {
     }
 
     try {
-      await _startCompleter!.future.timeout(const Duration(seconds: 25));
+      // Allow enough time for the user to approve the Windows UAC prompt.
+      await _startCompleter!.future.timeout(const Duration(seconds: 60));
       _startedOk = true;
     } on TimeoutException {
       await stop();
@@ -111,7 +208,8 @@ class WindowsTunnelEngine implements TunnelEngine {
       if (decoded is! Map) return;
       map = Map<String, dynamic>.from(decoded);
     } catch (_) {
-      _logger?.warn('core: ${RedactedLogger.redact(line)}');
+      final safe = _sanitizeLine(line);
+      if (safe.isNotEmpty) _logger?.warn('core: $safe');
       return;
     }
     final kind = (map['event'] ?? '').toString();
@@ -165,10 +263,12 @@ class WindowsTunnelEngine implements TunnelEngine {
   }
 
   AppError _mapCoreError(String code, String message) {
-    final safe = RedactedLogger.redact(message);
+    final safe = _sanitizeLine(message);
     switch (code) {
       case 'admin_required':
         return AppError(AppErrorCode.adminRequired, detail: safe);
+      case 'elevation_cancelled':
+        return AppError(AppErrorCode.elevationCancelled, detail: safe);
       case 'wintun_missing':
         return AppError(AppErrorCode.wintunMissing, detail: safe);
       case 'tun_collision':

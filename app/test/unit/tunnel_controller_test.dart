@@ -68,18 +68,29 @@ void main() {
     expect(controller.activeHost, isNull);
   });
 
-  test('timeout fails over to a sibling host in the same datacenter', () async {
-    final engine = FakeTunnelEngine(probeResults: const [timeoutProbe, okProbe]);
+  test('same-DC siblings are pooled into a single urltest config without restarting tunnel', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe]);
     final controller = build(engine);
     final first = makeNode(host: 'a.example.com');
     final sibling = makeNode(host: 'b.example.com');
     final otherDc = makeNode(dcId: 2, host: 'c.example.com');
     await controller.connect(session: testSession, node: first, siblings: <ServerNode>[first, sibling, otherDc]);
     expect(controller.state, TunnelState.connected);
-    expect(controller.activeHost, 'b.example.com');
-    expect(engine.startedConfigs.length, 2);
-    expect(engine.startedConfigs.last, contains('b.example.com'));
-    expect(engine.startedConfigs.any((c) => c.contains('c.example.com')), isFalse);
+    expect(controller.activeHost, 'a.example.com');
+    expect(engine.startedConfigs.length, 1);
+    expect(engine.startedConfigs.single, contains('"urltest"'));
+    expect(engine.startedConfigs.single, contains('a.example.com'));
+    expect(engine.startedConfigs.single, contains('b.example.com'));
+    expect(engine.startedConfigs.single, isNot(contains('c.example.com')));
+  });
+
+  test('elevation cancelled stops immediately without retrying', () async {
+    final engine = FakeTunnelEngine(startError: const AppError(AppErrorCode.elevationCancelled));
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode());
+    expect(controller.state, TunnelState.error);
+    expect(controller.error?.code, AppErrorCode.elevationCancelled);
+    expect(engine.probeCalls, 0);
   });
 
   test('407 refreshes credentials once and re-probes', () async {

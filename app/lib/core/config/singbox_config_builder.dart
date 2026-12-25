@@ -1,21 +1,33 @@
 import 'dart:convert';
 
-/// Builds the verified sing-box v1.14.4 configuration for Windscribe's
-/// HTTPS CONNECT proxy.
+/// Builds the sing-box v1.14.4 configuration for Windscribe's HTTPS CONNECT
+/// proxy.
 ///
-/// The generated JSON keeps UDP rejection after DNS hijack so browsers fall
-/// back from QUIC to TCP instead of stalling. It also pins the proxy
-/// hostname's DNS resolution to the direct local DNS transport, which avoids
-/// a DNS bootstrap loop (the remote DNS goes through the proxy).
+/// Key reliability choices (informed by real ISP failure logs):
+/// - App DNS uses in-memory FakeIP (`198.18.0.0/15`, no `cache_file`) instead
+///   of direct ISP-side `https://1.1.1.1:443` DoH lookups, eliminating TLS
+///   handshake failures and ISP sinkhole IPs (e.g. `10.10.34.36`).
+/// - `AAAA` queries return predefined `NOERROR` so dual-stack hosts never stall
+///   or leak over IPv6 while using an IPv4-only HTTPS proxy.
+/// - Windscribe API and Windows connectivity-check domains resolve through
+///   `remote-dns` (DoH `1.1.1.1` detoured through `proxy`).
+/// - Proxy outbound hostnames are pre-resolved to IPv4 literals by the Go core
+///   before tunnel startup (with `tls.server_name` strictly preserved); the
+///   `bootstrap-dns` (`type: local`) resolver is only a fallback if a sibling
+///   host could not be pre-resolved.
+/// - Multiple healthy sibling hosts in the same datacenter are grouped in a
+///   single `urltest` outbound tagged `proxy` (never falling back to `direct`)
+///   so failover happens inside one tunnel without restarting WinTUN/VPN.
 class SingboxConfigBuilder {
   static const String proxyTag = 'proxy';
   static const String directTag = 'direct';
   static const String defaultProbeTarget = 'cp.cloudflare.com';
 
   static const int proxyPort = 443;
+  static const int maxSiblingHosts = 10;
 
-  /// Exact verified control-plane hosts. Keep in sync with
-  /// `WindscribeConstants.apiHosts` / `assetHosts`.
+  /// Exact Windscribe control-plane hosts and OS connectivity-check domains
+  /// resolved via `remote-dns` through the active proxy.
   static const List<String> apiBypassDomains = <String>[
     'api.windscribe.com',
     'assets.windscribe.com',
@@ -23,7 +35,15 @@ class SingboxConfigBuilder {
     'assets.totallyacdn.com',
   ];
 
+  static const List<String> connectivityCheckDomains = <String>[
+    'msftncsi.com',
+    'dns.msftncsi.com',
+    'msftconnecttest.com',
+    'www.msftconnecttest.com',
+  ];
+
   static const String defaultTunAddress = '172.26.142.1/30';
+  static const String defaultTunAddressV6 = 'fdfe:dcba:9876::1/126';
 
   /// Full TUN configuration for the platform tunnel.
   ///
@@ -34,17 +54,66 @@ class SingboxConfigBuilder {
     required String hostname,
     required String username,
     required String password,
+    List<String> siblingHostnames = const <String>[],
     String? tunAddress,
     bool includeTun = true,
   }) {
-    final domains = <String>[...apiBypassDomains];
-    final host = hostname.trim().toLowerCase();
-    if (host.isNotEmpty && !domains.contains(host)) {
-      domains.add(host);
+    final hosts = <String>[];
+    void addHost(String raw) {
+      final h = raw.trim().toLowerCase();
+      if (h.isEmpty || hosts.contains(h) || hosts.length >= maxSiblingHosts) return;
+      hosts.add(h);
     }
+
+    addHost(hostname);
+    for (final sibling in siblingHostnames) {
+      addHost(sibling);
+    }
+
     final chosenTun = (tunAddress == null || tunAddress.trim().isEmpty)
         ? defaultTunAddress
         : tunAddress.trim();
+
+    final remoteDomains = <String>[
+      ...apiBypassDomains,
+      ...connectivityCheckDomains,
+    ];
+
+    final outbounds = <Map<String, dynamic>>[];
+    if (hosts.length > 1) {
+      final memberTags = <String>[];
+      for (var i = 0; i < hosts.length; i++) {
+        final tag = 'ws-${i + 1}';
+        memberTags.add(tag);
+        outbounds.add(_httpOutbound(
+          tag: tag,
+          host: hosts[i],
+          username: username,
+          password: password,
+        ));
+      }
+      outbounds.add(<String, dynamic>{
+        'type': 'urltest',
+        'tag': proxyTag,
+        'outbounds': memberTags,
+        'url': 'https://cp.cloudflare.com/generate_204',
+        'interval': '1m',
+        'tolerance': 150,
+        'interrupt_exist_connections': true,
+      });
+    } else {
+      final primary = hosts.isNotEmpty ? hosts.first : hostname.trim();
+      outbounds.add(_httpOutbound(
+        tag: proxyTag,
+        host: primary,
+        username: username,
+        password: password,
+      ));
+    }
+    outbounds.add(<String, dynamic>{
+      'type': 'direct',
+      'tag': directTag,
+    });
 
     return <String, dynamic>{
       'log': <String, dynamic>{
@@ -60,15 +129,29 @@ class SingboxConfigBuilder {
             'detour': proxyTag,
           },
           <String, dynamic>{
-            'tag': 'local-dns',
-            'type': 'https',
-            'server': '1.1.1.1',
+            'tag': 'fake-dns',
+            'type': 'fakeip',
+            'inet4_range': '198.18.0.0/15',
+          },
+          <String, dynamic>{
+            'tag': 'bootstrap-dns',
+            'type': 'local',
           },
         ],
         'rules': <Map<String, dynamic>>[
           <String, dynamic>{
-            'domain': domains,
-            'server': 'local-dns',
+            'query_type': <String>['AAAA'],
+            'action': 'predefined',
+            'rcode': 'NOERROR',
+          },
+          <String, dynamic>{
+            'domain': remoteDomains,
+            'server': 'remote-dns',
+          },
+          <String, dynamic>{
+            'query_type': <String>['A'],
+            'server': 'fake-dns',
+            'rewrite_ttl': 60,
           },
         ],
         'final': 'remote-dns',
@@ -79,7 +162,7 @@ class SingboxConfigBuilder {
               <String, dynamic>{
                 'type': 'tun',
                 'tag': 'tun-in',
-                'address': <String>[chosenTun],
+                'address': <String>[chosenTun, defaultTunAddressV6],
                 'mtu': 1400,
                 'auto_route': true,
                 'strict_route': true,
@@ -87,31 +170,16 @@ class SingboxConfigBuilder {
               },
             ]
           : <Map<String, dynamic>>[],
-      'outbounds': <Map<String, dynamic>>[
-        <String, dynamic>{
-          'type': 'http',
-          'tag': proxyTag,
-          'server': hostname,
-          'server_port': proxyPort,
-          'username': username,
-          'password': password,
-          'domain_resolver': 'local-dns',
-          'tls': <String, dynamic>{
-            'enabled': true,
-            'server_name': hostname,
-            'insecure': false,
-          },
-        },
-        <String, dynamic>{
-          'type': 'direct',
-          'tag': directTag,
-        },
-      ],
+      'outbounds': outbounds,
       'route': <String, dynamic>{
         'rules': <Map<String, dynamic>>[
           <String, dynamic>{'action': 'sniff'},
           <String, dynamic>{
             'protocol': 'dns',
+            'action': 'hijack-dns',
+          },
+          <String, dynamic>{
+            'port': 53,
             'action': 'hijack-dns',
           },
           <String, dynamic>{
@@ -122,21 +190,41 @@ class SingboxConfigBuilder {
             'ip_is_private': true,
             'outbound': directTag,
           },
-          <String, dynamic>{
-            'domain': domains,
-            'outbound': directTag,
-          },
         ],
         'final': proxyTag,
         'auto_detect_interface': true,
+        'default_domain_resolver': 'bootstrap-dns',
       },
     };
   }
+
+  Map<String, dynamic> _httpOutbound({
+    required String tag,
+    required String host,
+    required String username,
+    required String password,
+  }) =>
+      <String, dynamic>{
+        'type': 'http',
+        'tag': tag,
+        'server': host,
+        'server_port': proxyPort,
+        'username': username,
+        'password': password,
+        'connect_timeout': '8s',
+        'domain_resolver': 'bootstrap-dns',
+        'tls': <String, dynamic>{
+          'enabled': true,
+          'server_name': host,
+          'insecure': false,
+        },
+      };
 
   String buildJson({
     required String hostname,
     required String username,
     required String password,
+    List<String> siblingHostnames = const <String>[],
     String? tunAddress,
     bool includeTun = true,
   }) =>
@@ -144,21 +232,25 @@ class SingboxConfigBuilder {
         hostname: hostname,
         username: username,
         password: password,
+        siblingHostnames: siblingHostnames,
         tunAddress: tunAddress,
         includeTun: includeTun,
       ));
 
-  /// Probe-only config used by the Android helper: same outbounds and DNS
-  /// setup, no TUN inbound.
+  /// Probe-only config (no TUN inbound): used by Windows unelevated
+  /// `--precheck` before triggering UAC and by Android's disconnected probe
+  /// helper.
   String buildProbeJson({
     required String hostname,
     required String username,
     required String password,
+    List<String> siblingHostnames = const <String>[],
   }) =>
       buildJson(
         hostname: hostname,
         username: username,
         password: password,
+        siblingHostnames: siblingHostnames,
         includeTun: false,
       );
 }

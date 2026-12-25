@@ -20,6 +20,7 @@ enum AppErrorCode {
   probeTimeout,
   probeFailed,
   adminRequired,
+  elevationCancelled,
   wintunMissing,
   tunCollision,
   coreUnavailable,
