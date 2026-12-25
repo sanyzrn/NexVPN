@@ -1,8 +1,8 @@
 // Package runner wraps the trimmed SagerNet/sing-box core for NexVPN.
 //
-// It provides config validation, box lifecycle control, and a real
-// proxy-path probe (ProbeProxy) that dials a target strictly through the
-// configured "proxy" outbound.
+// It provides config validation, box lifecycle control, and real proxy-path
+// probes (ProbeProxy and ProbeProxyDetailed) that measure cold establishment
+// separately from warm HTTP round-trip latency.
 package runner
 
 import (
@@ -10,19 +10,26 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing/common"
 	singjson "github.com/sagernet/sing/common/json"
 	M "github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/filemanager"
 )
 
@@ -38,13 +45,38 @@ const (
 )
 
 // ProbeResult is the structured result of a proxy-path connectivity probe.
+// All phase fields are in milliseconds. RTTMs reports the warm HTTP HEAD
+// round-trip time when the server keeps the TLS socket open, otherwise the
+// first HTTP HEAD response time (never the full cold handshake time).
 type ProbeResult struct {
-	Status     string `json:"status"`
-	OK         bool   `json:"ok"`
-	Target     string `json:"target"`
-	RTTMs      int64  `json:"rtt_ms,omitempty"`
-	HTTPStatus int    `json:"http_status,omitempty"`
-	Error      string `json:"error,omitempty"`
+	Status      string `json:"status"`
+	OK          bool   `json:"ok"`
+	Target      string `json:"target"`
+	RTTMs       int64  `json:"rtt_ms,omitempty"`
+	TotalMs     int64  `json:"total_ms,omitempty"`
+	EstablishMs int64  `json:"establish_ms,omitempty"`
+	DNSMs       *int64 `json:"dns_ms,omitempty"`
+	TCPMs       *int64 `json:"tcp_ms,omitempty"`
+	ProxyTLSMs  *int64 `json:"proxy_tls_ms,omitempty"`
+	ProxyAuthMs *int64 `json:"proxy_auth_ms,omitempty"`
+	TargetTLSMs int64  `json:"target_tls_ms,omitempty"`
+	HTTPMs      int64  `json:"http_ms,omitempty"`
+	WarmRTTMs   *int64 `json:"warm_rtt_ms,omitempty"`
+	RTTIsWarm   bool   `json:"rtt_is_warm,omitempty"`
+	HTTPStatus  int    `json:"http_status,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// proxySpec stores the minimal active HTTP proxy outbound fields in memory
+// for diagnostic phase probing. Cleared on Stop().
+type proxySpec struct {
+	server     string
+	serverPort uint16
+	username   string
+	password   string
+	tlsEnabled bool
+	serverName string
+	insecure   bool
 }
 
 // probeRootCAs is a test-only hook. Production code leaves it nil so the
@@ -65,6 +97,33 @@ func parseConfig(ctx context.Context, configJSON string) (option.Options, error)
 		return option.Options{}, err
 	}
 	return options, nil
+}
+
+func extractProxySpec(options option.Options) *proxySpec {
+	for _, ob := range options.Outbounds {
+		if ob.Tag != "proxy" || ob.Type != C.TypeHTTP {
+			continue
+		}
+		httpOpts, ok := ob.Options.(*option.HTTPOutboundOptions)
+		if !ok || httpOpts == nil {
+			continue
+		}
+		tlsOpts := common.PtrValueOrDefault(httpOpts.TLS)
+		serverName := tlsOpts.ServerName
+		if serverName == "" {
+			serverName = httpOpts.Server
+		}
+		return &proxySpec{
+			server:     httpOpts.Server,
+			serverPort: httpOpts.ServerPort,
+			username:   httpOpts.Username,
+			password:   httpOpts.Password,
+			tlsEnabled: tlsOpts.Enabled,
+			serverName: serverName,
+			insecure:   tlsOpts.Insecure,
+		}
+	}
+	return nil
 }
 
 // ValidateConfig parses and constructs the sing-box instance without starting
@@ -89,6 +148,7 @@ type Runner struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	instance *box.Box
+	spec     *proxySpec
 }
 
 // NewRunner creates an idle runner.
@@ -110,6 +170,7 @@ func (r *Runner) Start(configJSON string) error {
 	if err != nil {
 		return fmt.Errorf("decode config: %w", err)
 	}
+	spec := extractProxySpec(options)
 	ctx, cancel := context.WithCancel(ctx)
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
@@ -118,15 +179,17 @@ func (r *Runner) Start(configJSON string) error {
 	}
 	if err := instance.Start(); err != nil {
 		cancel()
+		_ = instance.Close()
 		return fmt.Errorf("start core: %w", err)
 	}
 	r.ctx = ctx
 	r.cancel = cancel
 	r.instance = instance
+	r.spec = spec
 	return nil
 }
 
-// Stop closes the instance and releases the tunnel.
+// Stop closes the instance, clears in-memory proxy credentials, and releases the tunnel.
 func (r *Runner) Stop() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -134,6 +197,11 @@ func (r *Runner) Stop() error {
 }
 
 func (r *Runner) stopLocked() error {
+	if r.spec != nil {
+		r.spec.password = ""
+		r.spec.username = ""
+		r.spec = nil
+	}
 	if r.instance == nil {
 		return nil
 	}
@@ -143,6 +211,7 @@ func (r *Runner) stopLocked() error {
 		r.cancel()
 		r.cancel = nil
 	}
+	r.ctx = nil
 	return err
 }
 
@@ -153,13 +222,7 @@ func (r *Runner) Running() bool {
 	return r.instance != nil
 }
 
-// ProbeProxy performs a real TLS handshake plus HTTP HEAD request to
-// targetHost strictly through the active "proxy" outbound. No local port is
-// opened. targetHost may be "host" (port 443 is assumed) or "host:port".
-func (r *Runner) ProbeProxy(parent context.Context, targetHost string, timeout time.Duration) ProbeResult {
-	if timeout <= 0 {
-		timeout = 8 * time.Second
-	}
+func normalizeTarget(targetHost string) (target string, host string) {
 	targetHost = strings.TrimSpace(targetHost)
 	if targetHost == "" {
 		targetHost = DefaultProbeTarget
@@ -167,13 +230,37 @@ func (r *Runner) ProbeProxy(parent context.Context, targetHost string, timeout t
 	if _, _, err := net.SplitHostPort(targetHost); err != nil {
 		targetHost = net.JoinHostPort(targetHost, "443")
 	}
-	host, _, _ := net.SplitHostPort(targetHost)
-	result := ProbeResult{Status: ProbeConnectFailed, Target: targetHost}
+	host, _, _ = net.SplitHostPort(targetHost)
+	return targetHost, host
+}
 
+func int64Ptr(v int64) *int64 { return &v }
+
+func (r *Runner) snapshot() (context.Context, *box.Box, *proxySpec) {
 	r.mu.Lock()
-	instance := r.instance
-	r.mu.Unlock()
-	if instance == nil {
+	defer r.mu.Unlock()
+	var specCopy *proxySpec
+	if r.spec != nil {
+		cp := *r.spec
+		specCopy = &cp
+	}
+	return r.ctx, r.instance, specCopy
+}
+
+// ProbeProxy performs a real TLS handshake plus HTTP HEAD request to
+// targetHost strictly through the active "proxy" outbound. No local port is
+// opened. When the target keeps the connection alive and time permits, a
+// second HEAD is sent on the same TLS socket to measure warm HTTP RTT
+// separately from cold connection establishment.
+func (r *Runner) ProbeProxy(parent context.Context, targetHost string, timeout time.Duration) ProbeResult {
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
+	targetAddr, host := normalizeTarget(targetHost)
+	result := ProbeResult{Status: ProbeConnectFailed, Target: targetAddr}
+
+	runCtx, instance, _ := r.snapshot()
+	if instance == nil || runCtx == nil {
 		result.Error = "core is not running"
 		return result
 	}
@@ -186,52 +273,282 @@ func (r *Runner) ProbeProxy(parent context.Context, targetHost string, timeout t
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	start := time.Now()
-	conn, err := outbound.DialContext(ctx, "tcp", M.ParseSocksaddr(targetHost))
+	totalStart := time.Now()
+	establishStart := totalStart
+	conn, err := outbound.DialContext(ctx, "tcp", M.ParseSocksaddr(targetAddr))
 	if err != nil {
+		result.EstablishMs = time.Since(establishStart).Milliseconds()
+		result.TotalMs = time.Since(totalStart).Milliseconds()
 		return classifyError(ctx, result, err)
 	}
+	result.EstablishMs = time.Since(establishStart).Milliseconds()
 	defer conn.Close()
 
+	if err := probeOverTunnelConn(ctx, conn, host, totalStart, &result); err != nil {
+		return classifyError(ctx, result, err)
+	}
+
+	// Guard against reporting OK if the runner was stopped while probing.
+	if runCtx.Err() != nil {
+		result.OK = false
+		result.Status = ProbeConnectFailed
+		result.Error = "core stopped during probe"
+		return result
+	}
+	return result
+}
+
+// ProbeProxyDetailed breaks down proxy connectivity into individual phases:
+// DNS (via the core's local-dns transport), TCP connect (via the direct
+// outbound), proxy TLS handshake, HTTP CONNECT/auth, target TLS handshake,
+// first HTTP HEAD, and warm HTTP HEAD RTT.
+func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, timeout time.Duration) ProbeResult {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	targetAddr, host := normalizeTarget(targetHost)
+	result := ProbeResult{Status: ProbeConnectFailed, Target: targetAddr}
+
+	runCtx, instance, spec := r.snapshot()
+	if instance == nil || runCtx == nil {
+		result.Error = "core is not running"
+		return result
+	}
+	if spec == nil {
+		return r.ProbeProxy(parent, targetHost, timeout)
+	}
+	directOut, found := instance.Outbound().Outbound("direct")
+	if !found {
+		return r.ProbeProxy(parent, targetHost, timeout)
+	}
+
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
+	totalStart := time.Now()
+
+	// Phase 1: DNS resolution via local-dns (when server is a domain).
+	var resolvedAddr netip.Addr
+	dnsStart := time.Now()
+	if parsed, err := netip.ParseAddr(spec.server); err == nil {
+		resolvedAddr = parsed
+		result.DNSMs = int64Ptr(0)
+	} else {
+		dnsRouter := service.FromContext[adapter.DNSRouter](runCtx)
+		if dnsRouter == nil {
+			// Fall back to the authoritative proxy probe if DNSRouter is absent.
+			return r.ProbeProxy(parent, targetHost, timeout)
+		}
+		var qOpts adapter.DNSQueryOptions
+		qOpts.Strategy = C.DomainStrategyIPv4Only
+		if tm := service.FromContext[adapter.DNSTransportManager](runCtx); tm != nil {
+			if localT, ok := tm.Transport("local-dns"); ok {
+				qOpts.Transport = localT
+			}
+		}
+		ips, err := dnsRouter.Lookup(ctx, spec.server, qOpts)
+		result.DNSMs = int64Ptr(time.Since(dnsStart).Milliseconds())
+		if err != nil || len(ips) == 0 {
+			result.TotalMs = time.Since(totalStart).Milliseconds()
+			if err == nil {
+				err = errors.New("dns lookup returned no addresses")
+			}
+			return classifyError(ctx, result, err)
+		}
+		resolvedAddr = ips[0]
+	}
+
+	// Phase 2: TCP connect to the proxy IP:port via the direct outbound.
+	tcpStart := time.Now()
+	proxyDest := M.SocksaddrFrom(resolvedAddr, spec.serverPort)
+	rawConn, err := directOut.DialContext(ctx, "tcp", proxyDest)
+	result.TCPMs = int64Ptr(time.Since(tcpStart).Milliseconds())
+	if err != nil {
+		result.TotalMs = time.Since(totalStart).Milliseconds()
+		return classifyError(ctx, result, err)
+	}
+	defer rawConn.Close()
+
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = rawConn.SetDeadline(deadline)
+	}
+
+	// Phase 3: Proxy TLS handshake (if enabled).
+	var proxyConn net.Conn = rawConn
+	if spec.tlsEnabled {
+		tlsStart := time.Now()
+		pTLS := tls.Client(rawConn, &tls.Config{
+			ServerName:         spec.serverName,
+			MinVersion:         tls.VersionTLS12,
+			RootCAs:            probeRootCAs,
+			InsecureSkipVerify: spec.insecure, // matches explicit outbound option only
+		})
+		if err := pTLS.HandshakeContext(ctx); err != nil {
+			result.ProxyTLSMs = int64Ptr(time.Since(tlsStart).Milliseconds())
+			result.TotalMs = time.Since(totalStart).Milliseconds()
+			return classifyError(ctx, result, err)
+		}
+		result.ProxyTLSMs = int64Ptr(time.Since(tlsStart).Milliseconds())
+		proxyConn = pTLS
+	}
+
+	// Phase 4: HTTP CONNECT + proxy Basic auth.
+	authStart := time.Now()
+	var reqBuf strings.Builder
+	reqBuf.WriteString("CONNECT ")
+	reqBuf.WriteString(targetAddr)
+	reqBuf.WriteString(" HTTP/1.1\r\nHost: ")
+	reqBuf.WriteString(targetAddr)
+	reqBuf.WriteString("\r\nProxy-Connection: Keep-Alive\r\n")
+	if spec.username != "" {
+		token := base64.StdEncoding.EncodeToString([]byte(spec.username + ":" + spec.password))
+		reqBuf.WriteString("Proxy-Authorization: Basic ")
+		reqBuf.WriteString(token)
+		reqBuf.WriteString("\r\n")
+	}
+	reqBuf.WriteString("\r\n")
+	if _, err := proxyConn.Write([]byte(reqBuf.String())); err != nil {
+		result.ProxyAuthMs = int64Ptr(time.Since(authStart).Milliseconds())
+		result.TotalMs = time.Since(totalStart).Milliseconds()
+		return classifyError(ctx, result, err)
+	}
+	proxyReader := bufio.NewReader(proxyConn)
+	connectResp, err := http.ReadResponse(proxyReader, &http.Request{Method: http.MethodConnect})
+	result.ProxyAuthMs = int64Ptr(time.Since(authStart).Milliseconds())
+	if err != nil {
+		result.TotalMs = time.Since(totalStart).Milliseconds()
+		return classifyError(ctx, result, err)
+	}
+	_ = connectResp.Body.Close()
+	if connectResp.StatusCode == http.StatusProxyAuthRequired {
+		result.Status = ProbeProxyAuthRequired
+		result.HTTPStatus = connectResp.StatusCode
+		result.OK = false
+		result.Error = "proxy authentication required"
+		result.TotalMs = time.Since(totalStart).Milliseconds()
+		return result
+	}
+	if connectResp.StatusCode != http.StatusOK {
+		result.Status = ProbeConnectFailed
+		result.HTTPStatus = connectResp.StatusCode
+		result.OK = false
+		result.Error = "unexpected proxy status " + strconv.Itoa(connectResp.StatusCode)
+		result.TotalMs = time.Since(totalStart).Milliseconds()
+		return result
+	}
+
+	result.EstablishMs = time.Since(totalStart).Milliseconds()
+
+	// Preserve any bytes already buffered beyond the CONNECT response header.
+	var tunnelConn net.Conn = proxyConn
+	if proxyReader.Buffered() > 0 {
+		tunnelConn = &bufferedConn{Conn: proxyConn, reader: proxyReader}
+	}
+
+	if err := probeOverTunnelConn(ctx, tunnelConn, host, totalStart, &result); err != nil {
+		return classifyError(ctx, result, err)
+	}
+	if runCtx.Err() != nil {
+		result.OK = false
+		result.Status = ProbeConnectFailed
+		result.Error = "core stopped during probe"
+		return result
+	}
+	return result
+}
+
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) {
+	return b.reader.Read(p)
+}
+
+func probeOverTunnelConn(
+	ctx context.Context,
+	conn net.Conn,
+	host string,
+	totalStart time.Time,
+	result *ProbeResult,
+) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
 
+	tlsStart := time.Now()
 	tlsConn := tls.Client(conn, &tls.Config{
 		ServerName: host,
 		MinVersion: tls.VersionTLS12,
 		RootCAs:    probeRootCAs,
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		return classifyError(ctx, result, err)
+		result.TargetTLSMs = time.Since(tlsStart).Milliseconds()
+		result.TotalMs = time.Since(totalStart).Milliseconds()
+		return err
 	}
+	result.TargetTLSMs = time.Since(tlsStart).Milliseconds()
 
-	request := "HEAD / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: NexVPN-Probe/1.0\r\nConnection: close\r\n\r\n"
-	if _, err := tlsConn.Write([]byte(request)); err != nil {
-		return classifyError(ctx, result, err)
-	}
 	reader := bufio.NewReader(tlsConn)
+
+	// First HEAD request (keep-alive so we can measure a warm second RTT).
+	httpStart := time.Now()
+	firstReq := "HEAD / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: NexVPN-Probe/1.0\r\nConnection: keep-alive\r\n\r\n"
+	if _, err := tlsConn.Write([]byte(firstReq)); err != nil {
+		result.HTTPMs = time.Since(httpStart).Milliseconds()
+		result.TotalMs = time.Since(totalStart).Milliseconds()
+		return err
+	}
 	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodHead})
+	result.HTTPMs = time.Since(httpStart).Milliseconds()
 	if err != nil {
-		return classifyError(ctx, result, err)
+		result.TotalMs = time.Since(totalStart).Milliseconds()
+		return err
 	}
 	_ = response.Body.Close()
 	result.HTTPStatus = response.StatusCode
-	result.RTTMs = time.Since(start).Milliseconds()
+	result.TotalMs = time.Since(totalStart).Milliseconds()
+
 	switch {
 	case response.StatusCode == http.StatusProxyAuthRequired:
 		result.Status = ProbeProxyAuthRequired
 		result.OK = false
 		result.Error = "proxy authentication required"
+		return nil
 	case response.StatusCode >= 200 && response.StatusCode < 400:
 		result.Status = ProbeOK
 		result.OK = true
+		result.RTTMs = result.HTTPMs
+		result.RTTIsWarm = false
 	default:
 		result.Status = ProbeConnectFailed
 		result.OK = false
 		result.Error = "unexpected HTTP status " + response.Status
+		return nil
 	}
-	return result
+
+	// Best-effort second HEAD on the already-established TLS tunnel for true RTT.
+	canKeepAlive := !response.Close && !strings.EqualFold(response.Header.Get("Connection"), "close")
+	if canKeepAlive {
+		deadline, hasDeadline := ctx.Deadline()
+		if !hasDeadline || time.Until(deadline) >= 600*time.Millisecond {
+			warmStart := time.Now()
+			secondReq := "HEAD / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: NexVPN-Probe/1.0\r\nConnection: close\r\n\r\n"
+			if _, err := tlsConn.Write([]byte(secondReq)); err == nil {
+				if warmResp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodHead}); err == nil {
+					_ = warmResp.Body.Close()
+					if warmResp.StatusCode >= 200 && warmResp.StatusCode < 400 {
+						warm := time.Since(warmStart).Milliseconds()
+						result.WarmRTTMs = &warm
+						result.RTTMs = warm
+						result.RTTIsWarm = true
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func classifyError(ctx context.Context, result ProbeResult, err error) ProbeResult {

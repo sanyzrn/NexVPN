@@ -202,12 +202,21 @@ func startTestConnectProxy(t *testing.T, username, password string, targetCert t
 					return
 				}
 				inner := bufio.NewReader(targetTLS)
-				innerReq, err := http.ReadRequest(inner)
-				if err != nil {
-					return
+				for i := 0; i < 2; i++ {
+					innerReq, err := http.ReadRequest(inner)
+					if err != nil {
+						return
+					}
+					_ = innerReq.Body.Close()
+					connHdr := "keep-alive"
+					if innerReq.Close || i == 1 {
+						connHdr = "close"
+					}
+					_, _ = targetTLS.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: " + connHdr + "\r\n\r\n"))
+					if connHdr == "close" {
+						return
+					}
 				}
-				_ = innerReq.Body.Close()
-				_, _ = targetTLS.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
 			}(conn)
 		}
 	}()
@@ -238,6 +247,20 @@ func TestProbeProxyOKAndAuthRequired(t *testing.T) {
 	if result.RTTMs < 0 {
 		t.Fatalf("expected non-negative RTT, got %d", result.RTTMs)
 	}
+	if !result.RTTIsWarm || result.WarmRTTMs == nil {
+		t.Fatalf("expected warm RTT from keep-alive probe, got %+v", result)
+	}
+
+	detailed := r.ProbeProxyDetailed(context.Background(), "target.invalid:443", 5*time.Second)
+	if detailed.Status != ProbeOK || !detailed.OK {
+		t.Fatalf("expected ok detailed probe, got %+v", detailed)
+	}
+	if detailed.DNSMs == nil || detailed.TCPMs == nil || detailed.ProxyTLSMs == nil || detailed.ProxyAuthMs == nil || detailed.WarmRTTMs == nil {
+		t.Fatalf("expected all phase timings to be populated, got %+v", detailed)
+	}
+	if !detailed.RTTIsWarm || detailed.TotalMs < 0 || detailed.EstablishMs < 0 {
+		t.Fatalf("unexpected detailed timing summary: %+v", detailed)
+	}
 	_ = r.Stop()
 
 	// Wrong credentials: the proxy answers 407 -> proxy_auth_required.
@@ -249,6 +272,10 @@ func TestProbeProxyOKAndAuthRequired(t *testing.T) {
 	result = r2.ProbeProxy(context.Background(), "target.invalid:443", 5*time.Second)
 	if result.Status != ProbeProxyAuthRequired || result.OK {
 		t.Fatalf("expected proxy_auth_required, got %+v", result)
+	}
+	detailedBad := r2.ProbeProxyDetailed(context.Background(), "target.invalid:443", 5*time.Second)
+	if detailedBad.Status != ProbeProxyAuthRequired || detailedBad.OK {
+		t.Fatalf("expected detailed proxy_auth_required, got %+v", detailedBad)
 	}
 	_ = r2.Stop()
 }
