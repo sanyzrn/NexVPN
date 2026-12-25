@@ -19,9 +19,14 @@ import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
 
 class ConnectView extends ConsumerStatefulWidget {
-  const ConnectView({super.key, required this.onOpenServers});
+  const ConnectView({
+    super.key,
+    required this.onOpenServers,
+    required this.onOpenAccount,
+  });
 
   final VoidCallback onOpenServers;
+  final VoidCallback onOpenAccount;
 
   @override
   ConsumerState<ConnectView> createState() => _ConnectViewState();
@@ -80,6 +85,12 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     }
     if (tunnel.isBusy) return;
 
+    final auth = ref.read(authProvider);
+    if (auth.session == null) {
+      widget.onOpenAccount();
+      return;
+    }
+
     final cached = ref.read(serversProvider).asData?.value;
     List<ServerNode>? resolved = cached;
     try {
@@ -114,7 +125,8 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     final l = AppLocalizations.of(context);
     final c = context.colors;
     final tunnel = ref.watch(tunnelProvider);
-    final session = ref.watch(authProvider.select((s) => s.session));
+    final auth = ref.watch(authProvider);
+    final session = auth.session;
     final state = tunnel.state;
     final probe = tunnel.probe;
     final node = tunnel.node;
@@ -173,6 +185,41 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
           ),
         ),
         const SizedBox(height: 10),
+        if (session == null) ...[
+          AppCard(
+            child: Row(
+              children: [
+                Icon(Icons.person_outline, size: 17, color: c.accent),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        auth.restoring ? l.restoringSession : l.signInToConnect,
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        l.signInToConnectHint,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 10.5, color: c.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SecondaryButton(
+                  key: const Key('openAccountButton'),
+                  label: l.openSettingsAccount,
+                  onPressed: widget.onOpenAccount,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
         if (tunnel.error != null) ...[
           ErrorBanner(
             message: localizeAppError(l, tunnel.error!.code),

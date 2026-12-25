@@ -44,6 +44,8 @@ String localizeAppError(AppLocalizations l, AppErrorCode code) {
       return l.errorProbeFailed;
     case AppErrorCode.adminRequired:
       return l.errorAdminRequired;
+    case AppErrorCode.elevationCancelled:
+      return l.errorElevationCancelled;
     case AppErrorCode.wintunMissing:
       return l.errorWintunMissing;
     case AppErrorCode.tunCollision:

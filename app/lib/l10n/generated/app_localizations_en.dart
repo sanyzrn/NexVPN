@@ -129,6 +129,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Administrator rights are required for the tunnel.';
 
   @override
+  String get errorElevationCancelled =>
+      'Administrator permission was declined. Approve the prompt to connect.';
+
+  @override
   String get errorWintunMissing => 'WinTUN is missing next to the core.';
 
   @override
@@ -367,7 +371,26 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get adminHint =>
-      'Run NexVPN as Administrator so the core can create the WinTUN interface.';
+      'NexVPN requests administrator permission automatically when connecting so the core can create the WinTUN interface.';
+
+  @override
+  String get signInToConnect => 'Sign in to connect';
+
+  @override
+  String get signInToConnectHint =>
+      'Open Settings to sign in with your Windscribe account.';
+
+  @override
+  String get signInToLoadServers => 'Sign in in Settings to load servers.';
+
+  @override
+  String get openSettingsAccount => 'Open Account';
+
+  @override
+  String get signedOutLabel => 'Signed out';
+
+  @override
+  String get restoringSession => 'Restoring session...';
 
   @override
   String get probeTargetLabel => 'Probe target';

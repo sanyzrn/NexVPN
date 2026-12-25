@@ -15,9 +15,14 @@ import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
 
 class ServersView extends ConsumerStatefulWidget {
-  const ServersView({super.key, required this.onConnected});
+  const ServersView({
+    super.key,
+    required this.onConnected,
+    required this.onOpenAccount,
+  });
 
   final VoidCallback onConnected;
+  final VoidCallback onOpenAccount;
 
   @override
   ConsumerState<ServersView> createState() => _ServersViewState();
@@ -131,6 +136,39 @@ class _ServersViewState extends ConsumerState<ServersView> {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
+    final session = ref.watch(authProvider.select((s) => s.session));
+    if (session == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: AppCard(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.public_outlined, size: 28, color: c.textMuted),
+                const SizedBox(height: 10),
+                Text(
+                  l.serversTitle,
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: c.text),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  l.signInToLoadServers,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 11.5, color: c.textSecondary),
+                ),
+                const SizedBox(height: 12),
+                SecondaryButton(
+                  label: l.openSettingsAccount,
+                  icon: Icons.login,
+                  onPressed: widget.onOpenAccount,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     final serversAsync = ref.watch(serversProvider);
     final tunnel = ref.watch(tunnelProvider);
     final query = _searchController.text.trim().toLowerCase();

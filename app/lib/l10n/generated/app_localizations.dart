@@ -326,6 +326,12 @@ abstract class AppLocalizations {
   /// **'Administrator rights are required for the tunnel.'**
   String get errorAdminRequired;
 
+  /// No description provided for @errorElevationCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Administrator permission was declined. Approve the prompt to connect.'**
+  String get errorElevationCancelled;
+
   /// No description provided for @errorWintunMissing.
   ///
   /// In en, this message translates to:
@@ -785,8 +791,44 @@ abstract class AppLocalizations {
   /// No description provided for @adminHint.
   ///
   /// In en, this message translates to:
-  /// **'Run NexVPN as Administrator so the core can create the WinTUN interface.'**
+  /// **'NexVPN requests administrator permission automatically when connecting so the core can create the WinTUN interface.'**
   String get adminHint;
+
+  /// No description provided for @signInToConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to connect'**
+  String get signInToConnect;
+
+  /// No description provided for @signInToConnectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Settings to sign in with your Windscribe account.'**
+  String get signInToConnectHint;
+
+  /// No description provided for @signInToLoadServers.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in in Settings to load servers.'**
+  String get signInToLoadServers;
+
+  /// No description provided for @openSettingsAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Account'**
+  String get openSettingsAccount;
+
+  /// No description provided for @signedOutLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed out'**
+  String get signedOutLabel;
+
+  /// No description provided for @restoringSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Restoring session...'**
+  String get restoringSession;
 
   /// No description provided for @probeTargetLabel.
   ///

@@ -7,6 +7,7 @@ import 'package:nexvpn/core/domain/server_node.dart';
 import 'package:nexvpn/core/domain/tunnel_engine.dart';
 import 'package:nexvpn/core/domain/vpn_provider.dart';
 import 'package:nexvpn/core/storage/secure_credential_store.dart';
+import 'package:nexvpn/l10n/generated/app_localizations.dart';
 import 'package:nexvpn/state/providers.dart';
 import 'package:nexvpn/state/settings_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,7 +37,6 @@ class _ErrorProvider extends FakeVpnProvider {
 class _TwoFactorProvider extends FakeVpnProvider {
   int sessionCalls = 0;
   String? lastCode;
-
 
   @override
   Future<LoginResult> startLogin({required String username, required String password}) async {
@@ -116,48 +116,54 @@ Future<void> pumpApp(
   await tester.pumpAndSettle();
 }
 
+Future<void> openAccountInSettings(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('openAccountButton')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  testWidgets('English sign in is LTR and signs in to the compact shell', (tester) async {
-    final provider = FakeVpnProvider(nodes: <ServerNode>[testNode()]);
+  testWidgets('launches straight into Connect even when signed out', (tester) async {
     await pumpApp(
       tester,
-      provider: provider,
+      provider: FakeVpnProvider(nodes: <ServerNode>[testNode()]),
       store: InMemoryCredentialStore(),
       engine: FakeTunnelEngine(),
     );
 
-    expect(find.text('Welcome back'), findsOneWidget);
-    final directionality = tester.widget<Directionality>(
-      find.ancestor(of: find.text('Welcome back'), matching: find.byType(Directionality)).first,
-    );
-    expect(directionality.textDirection, TextDirection.ltr);
+    expect(find.text('Not connected'), findsWidgets);
+    expect(find.text('Sign in to connect'), findsOneWidget);
+    expect(find.byKey(const Key('openAccountButton')), findsOneWidget);
 
+    await openAccountInSettings(tester);
+    expect(find.byKey(const Key('usernameField')), findsOneWidget);
     await tester.enterText(find.byKey(const Key('usernameField')), 'tester');
     await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
     await tester.tap(find.byKey(const Key('signInButton')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Not connected'), findsWidgets);
-    expect(find.text('Connect'), findsWidgets);
+    expect(find.text('Sign out'), findsOneWidget);
+    expect(find.text('Language'), findsNothing);
+    expect(find.text('فارسی'), findsNothing);
   });
 
-  testWidgets('invalid credentials show a localized error banner', (tester) async {
+  testWidgets('invalid credentials show a localized error inside Settings Account', (tester) async {
     await pumpApp(
       tester,
       provider: _ErrorProvider(),
       store: InMemoryCredentialStore(),
       engine: FakeTunnelEngine(),
     );
+    await openAccountInSettings(tester);
     await tester.enterText(find.byKey(const Key('usernameField')), 'tester');
     await tester.enterText(find.byKey(const Key('passwordField')), 'wrong');
     await tester.tap(find.byKey(const Key('signInButton')));
     await tester.pumpAndSettle();
 
     expect(find.text('Invalid username or password.'), findsOneWidget);
-    expect(find.text('Welcome back'), findsOneWidget);
+    expect(find.byKey(const Key('signInButton')), findsOneWidget);
   });
 
-  testWidgets('2FA prompt keeps credentials and accepts a valid code', (tester) async {
+  testWidgets('2FA prompt works inside Settings Account', (tester) async {
     final provider = _TwoFactorProvider();
     await pumpApp(
       tester,
@@ -165,6 +171,7 @@ void main() {
       store: InMemoryCredentialStore(),
       engine: FakeTunnelEngine(),
     );
+    await openAccountInSettings(tester);
     await tester.enterText(find.byKey(const Key('usernameField')), 'tester');
     await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
     await tester.tap(find.byKey(const Key('signInButton')));
@@ -180,10 +187,10 @@ void main() {
     await tester.tap(find.byKey(const Key('signInButton')));
     await tester.pumpAndSettle();
     expect(provider.lastCode, '123456');
-    expect(find.text('Not connected'), findsWidgets);
+    expect(find.text('Sign out'), findsOneWidget);
   });
 
-  testWidgets('captcha needs a real user drag and cancel returns to sign in', (tester) async {
+  testWidgets('captcha inside Settings Account needs a real drag and supports cancel', (tester) async {
     final provider = _CaptchaProvider();
     await pumpApp(
       tester,
@@ -191,31 +198,32 @@ void main() {
       store: InMemoryCredentialStore(),
       engine: FakeTunnelEngine(),
     );
-    // Trigger captcha stage directly through a shorter first step.
+    await openAccountInSettings(tester);
     await tester.enterText(find.byKey(const Key('usernameField')), 'tester');
     await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
     await tester.tap(find.byKey(const Key('signInButton')));
     await tester.pumpAndSettle();
 
     expect(find.text('Verify you are human'), findsOneWidget);
-    // Verify is disabled before any drag.
-    await tester.tap(find.text('Verify and sign in'));
+    await tester.ensureVisible(find.text('Verify and sign in'));
+    await tester.tap(find.text('Verify and sign in'), warnIfMissed: false);
     await tester.pumpAndSettle();
     expect(provider.solution, isNull);
 
-    // Cancel returns to the normal form.
+    await tester.ensureVisible(find.text('Cancel'));
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(find.text('Verify you are human'), findsNothing);
     expect(find.byKey(const Key('signInButton')), findsOneWidget);
 
-    // Start again and drag the slider to solve the user-operated challenge.
     await tester.enterText(find.byKey(const Key('usernameField')), 'tester');
     await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
     await tester.tap(find.byKey(const Key('signInButton')));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('captchaTrack')));
     await tester.drag(find.byKey(const Key('captchaTrack')), const Offset(80, 0));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Verify and sign in'));
     await tester.tap(find.text('Verify and sign in'));
     await tester.pumpAndSettle();
 
@@ -224,10 +232,10 @@ void main() {
     expect(provider.trail, isNotNull);
     expect(provider.trail!.x, isNotEmpty);
     expect(provider.trail!.x.length, provider.trail!.y.length);
-    expect(find.text('Not connected'), findsWidgets);
+    expect(find.text('Sign out'), findsOneWidget);
   });
 
-  testWidgets('persian locale renders RTL', (tester) async {
+  testWidgets('defaults to English LTR even when stored language preference is fa', (tester) async {
     await pumpApp(
       tester,
       provider: FakeVpnProvider(),
@@ -235,14 +243,17 @@ void main() {
       engine: FakeTunnelEngine(),
       prefs: <String, Object>{'language': 'fa'},
     );
-    expect(find.text('خوش آمدید'), findsOneWidget);
+    expect(find.text('Not connected'), findsWidgets);
     final directionality = tester.widget<Directionality>(
-      find.ancestor(of: find.text('خوش آمدید'), matching: find.byType(Directionality)).first,
+      find.ancestor(of: find.text('Not connected').first, matching: find.byType(Directionality)).first,
     );
-    expect(directionality.textDirection, TextDirection.rtl);
+    expect(directionality.textDirection, TextDirection.ltr);
+
+    // Retained Persian localization resources remain intact for future use.
+    expect(AppLocalizations.supportedLocales.any((l) => l.languageCode == 'fa'), isTrue);
   });
 
-  testWidgets('theme and language selectors update the app', (tester) async {
+  testWidgets('connected session switches theme without exposing language selector', (tester) async {
     final store = InMemoryCredentialStore();
     await store.writeSessionAuthHash('session-hash-123');
     final provider = FakeVpnProvider(nodes: <ServerNode>[testNode()]);
@@ -256,14 +267,11 @@ void main() {
     );
     expect(find.text('Connected'), findsNothing);
 
-    // Connect through the orb with the fake engine.
-    // Use bounded pumps because the connected orb rotates its dashed ring continuously.
     await tester.tap(find.byKey(const Key('powerOrb')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Connected'), findsWidgets);
 
-    // Switch to Settings and change theme to dark.
     await tester.tap(find.text('Settings'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -273,11 +281,7 @@ void main() {
     final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(app.themeMode, ThemeMode.dark);
     expect(Theme.of(tester.element(find.text('Settings').last)).brightness, Brightness.dark);
-
-    // Switch language to Persian; the settings title becomes Persian and RTL.
-    await tester.tap(find.text('فارسی'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('تنظیمات'), findsWidgets);
+    expect(find.text('Language'), findsNothing);
+    expect(find.text('فارسی'), findsNothing);
   });
 }

@@ -127,6 +127,10 @@ class AppLocalizationsFa extends AppLocalizations {
   String get errorAdminRequired => 'برای تونل دسترسی مدیر لازم است.';
 
   @override
+  String get errorElevationCancelled =>
+      'مجوز مدیر سیستم رد شد. برای اتصال، درخواست را تأیید کنید.';
+
+  @override
   String get errorWintunMissing => 'فایل WinTUN کنار هسته وجود ندارد.';
 
   @override
@@ -365,7 +369,27 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get adminHint =>
-      'NexVPN را با دسترسی مدیر اجرا کنید تا هسته بتواند رابط WinTUN بسازد.';
+      'NexVPN هنگام اتصال به‌طور خودکار دسترسی مدیر را درخواست می‌کند تا هسته بتواند رابط WinTUN بسازد.';
+
+  @override
+  String get signInToConnect => 'برای اتصال وارد شوید';
+
+  @override
+  String get signInToConnectHint =>
+      'برای ورود با حساب Windscribe خود، تنظیمات را باز کنید.';
+
+  @override
+  String get signInToLoadServers =>
+      'برای بارگذاری سرورها در تنظیمات وارد شوید.';
+
+  @override
+  String get openSettingsAccount => 'باز کردن حساب';
+
+  @override
+  String get signedOutLabel => 'خارج‌شده';
+
+  @override
+  String get restoringSession => 'در حال بازیابی نشست...';
 
   @override
   String get probeTargetLabel => 'هدف بررسی';

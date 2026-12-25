@@ -15,16 +15,18 @@ class SettingsState {
 
 class SettingsNotifier extends Notifier<SettingsState> {
   static const _themeKey = 'theme_mode';
+  // Retained for future re-enablement of multi-language support.
+  // ignore: unused_field
   static const _languageKey = 'language';
 
   @override
   SettingsState build() {
     final prefs = ref.watch(sharedPreferencesProvider);
     final themeName = prefs.getString(_themeKey) ?? 'system';
-    final language = prefs.getString(_languageKey) ?? 'en';
+    // English-only for now regardless of device locale or stored preference.
     return SettingsState(
       themeMode: _parseTheme(themeName),
-      locale: Locale(language == 'fa' ? 'fa' : 'en'),
+      locale: const Locale('en'),
     );
   }
 
@@ -53,7 +55,7 @@ class SettingsNotifier extends Notifier<SettingsState> {
   Future<void> setThemeMode(ThemeMode mode) async {
     final prefs = ref.read(sharedPreferencesProvider);
     await prefs.setString(_themeKey, _themeName(mode));
-    state = SettingsState(themeMode: mode, locale: state.locale);
+    state = SettingsState(themeMode: mode, locale: const Locale('en'));
   }
 
   Future<void> toggleTheme(Brightness platformBrightness) async {
@@ -62,11 +64,10 @@ class SettingsNotifier extends Notifier<SettingsState> {
     await setThemeMode(isDark ? ThemeMode.light : ThemeMode.dark);
   }
 
+  /// Kept as a compatibility hook; language selection is currently locked to
+  /// English while Persian translations and RTL layout code remain retained.
   Future<void> setLanguage(String languageCode) async {
-    final code = languageCode == 'fa' ? 'fa' : 'en';
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setString(_languageKey, code);
-    state = SettingsState(themeMode: state.themeMode, locale: Locale(code));
+    state = SettingsState(themeMode: state.themeMode, locale: const Locale('en'));
   }
 }
 

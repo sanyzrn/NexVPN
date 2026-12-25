@@ -22,6 +22,14 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> {
   int _tab = 0;
+  int _expandAccountTick = 0;
+
+  void _openAccount() {
+    setState(() {
+      _tab = 2;
+      _expandAccountTick++;
+    });
+  }
 
   String _stateLabel(AppLocalizations l, TunnelState state) {
     switch (state) {
@@ -102,9 +110,15 @@ class _AppShellState extends ConsumerState<AppShell> {
                       child: IndexedStack(
                         index: _tab,
                         children: [
-                          ConnectView(onOpenServers: () => setState(() => _tab = 1)),
-                          ServersView(onConnected: () => setState(() => _tab = 0)),
-                          const SettingsView(),
+                          ConnectView(
+                            onOpenServers: () => setState(() => _tab = 1),
+                            onOpenAccount: _openAccount,
+                          ),
+                          ServersView(
+                            onConnected: () => setState(() => _tab = 0),
+                            onOpenAccount: _openAccount,
+                          ),
+                          SettingsView(expandAccountSignal: _expandAccountTick),
                         ],
                       ),
                     ),

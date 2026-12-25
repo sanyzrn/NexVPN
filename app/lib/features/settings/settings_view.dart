@@ -10,12 +10,20 @@ import '../../state/providers.dart';
 import '../../state/settings_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
+import '../auth/account_panel.dart';
 
-class SettingsView extends ConsumerWidget {
-  const SettingsView({super.key});
+class SettingsView extends ConsumerStatefulWidget {
+  const SettingsView({super.key, this.expandAccountSignal = 0});
+
+  final int expandAccountSignal;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SettingsView> createState() => _SettingsViewState();
+}
+
+class _SettingsViewState extends ConsumerState<SettingsView> {
+  @override
+  Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
     final auth = ref.watch(authProvider);
@@ -29,8 +37,6 @@ class SettingsView extends ConsumerWidget {
       ThemeMode.dark => l.themeDark,
       ThemeMode.system => l.themeSystem,
     };
-    final langSummary =
-        settings.locale.languageCode == 'fa' ? l.languagePersian : l.languageEnglish;
     final versionText = versionAsync.asData?.value ?? '0.1.0';
 
     return ListView(
@@ -42,113 +48,25 @@ class SettingsView extends ConsumerWidget {
         ),
         const SizedBox(height: 10),
         if (session != null) ...[
-          AppCard(
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: c.accentDim,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: c.accentGlow),
-                      ),
-                      child: Text(
-                        session.username.isEmpty ? '?' : session.username.substring(0, 1).toUpperCase(),
-                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.accent),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Directionality(
-                                  textDirection: TextDirection.ltr,
-                                  child: Text(
-                                    session.username,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              StatusBadge(
-                                text: session.isPremium ? l.planPro : l.planFree,
-                                foreground: session.isPremium ? c.accent : c.textSecondary,
-                                background: session.isPremium ? c.accentDim : c.surfaceMuted,
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            l.sessionSecured,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 10.5, color: c.textMuted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    StatusBadge(
-                      text: session.isActive ? l.accountStatusActive : l.accountStatusExpired,
-                      foreground: session.isActive ? c.accent : c.warn,
-                      background: session.isActive ? c.accentDim : c.warnDim,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Divider(color: c.border, height: 1),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SectionLabel(l.dataUsed),
-                          const SizedBox(height: 2),
-                          Text(
-                            session.isUnlimited
-                                ? l.unlimited
-                                : l.quotaOf(
-                                    '\u2066${formatBytes(session.trafficUsed)}\u2069',
-                                    '\u2066${formatBytes(session.trafficMax)}\u2069',
-                                  ),
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: c.text,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    SecondaryButton(
-                      label: l.signOut,
-                      icon: Icons.logout,
-                      onPressed: () => ref.read(authProvider.notifier).signOut(),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+          const AppCard(child: AccountPanel()),
+          const SizedBox(height: 8),
+        ] else ...[
+          CompactExpansion(
+            key: ValueKey<int>(widget.expandAccountSignal),
+            icon: Icons.person_outline,
+            title: l.accountSection,
+            subtitle: auth.restoring ? l.restoringSession : l.signedOutLabel,
+            initiallyOpen: true,
+            child: const AccountPanel(),
           ),
           const SizedBox(height: 8),
         ],
         CompactExpansion(
+          key: ValueKey<String>('appearance-${session != null}'),
           icon: Icons.palette_outlined,
           title: l.appearance,
-          subtitle: '$themeSummary · $langSummary',
-          initiallyOpen: true,
+          subtitle: themeSummary,
+          initiallyOpen: session != null,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -163,17 +81,8 @@ class SettingsView extends ConsumerWidget {
                 selected: settings.themeMode,
                 onChanged: (mode) => ref.read(settingsProvider.notifier).setThemeMode(mode),
               ),
-              const SizedBox(height: 10),
-              Text(l.language, style: TextStyle(fontSize: 11, color: c.textSecondary)),
-              const SizedBox(height: 5),
-              Segmented<String>(
-                items: [
-                  SegItem('en', l.languageEnglish),
-                  SegItem('fa', l.languagePersian),
-                ],
-                selected: settings.locale.languageCode,
-                onChanged: (code) => ref.read(settingsProvider.notifier).setLanguage(code),
-              ),
+              // Language selector is intentionally hidden while English-only.
+              // Persian translations and RTL layout code remain retained.
             ],
           ),
         ),
