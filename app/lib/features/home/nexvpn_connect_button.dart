@@ -51,6 +51,7 @@ class _NexRibbonConnectButtonState extends State<NexRibbonConnectButton>
   bool _pressed = false;
   bool _focused = false;
   DateTime? _lastTapAt;
+  TunnelState? _lastTapState;
 
   static const Duration _tapDebounce = Duration(milliseconds: 350);
 
@@ -128,10 +129,16 @@ class _NexRibbonConnectButtonState extends State<NexRibbonConnectButton>
   void _handleActivate() {
     if (_isLocked) return;
     final now = DateTime.now();
-    if (_lastTapAt != null && now.difference(_lastTapAt!) < _tapDebounce) {
+    // Debounce accidental double-taps on the same state, but allow immediate
+    // Cancel after tapping Connect/Reconnect without waiting 350ms.
+    if (!widget.canCancel &&
+        _lastTapAt != null &&
+        _lastTapState == widget.state &&
+        now.difference(_lastTapAt!) < _tapDebounce) {
       return;
     }
     _lastTapAt = now;
+    _lastTapState = widget.state;
     try {
       HapticFeedback.lightImpact();
     } catch (_) {}

@@ -211,8 +211,26 @@
   "sortDefault": "Default",
   "sortLatency": "Latency",
   "measureLatency": "Ping",
+  "refreshServers": "Refresh",
+  "updatingServers": "Updating...",
   "stopMeasuring": "Stop",
   "latencyUnreachable": "Unreach.",
+  "bestLocationMeasuring": "Measuring fastest location...",
+  "bestLocationUnreachable": "No reachable server yet — tap to retry.",
+  "bestLocationAutoTag": "AUTO",
+  "activeTag": "Active",
+  "locationsCount": "{count} {count, plural, =1{location} other{locations}}",
+  "@locationsCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "citiesCount": "{count} {count, plural, =1{city} other{cities}}",
+  "@citiesCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
   "probeKeptActive": "Check timed out — tunnel stayed active.",
   "sessionOfflineNote": "Using saved session — API unreachable right now.",
   "serversStaleNote": "Showing saved server list — refresh failed.",

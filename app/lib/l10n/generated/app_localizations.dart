@@ -1178,6 +1178,18 @@ abstract class AppLocalizations {
   /// **'Ping'**
   String get measureLatency;
 
+  /// No description provided for @refreshServers.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh'**
+  String get refreshServers;
+
+  /// No description provided for @updatingServers.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating...'**
+  String get updatingServers;
+
   /// No description provided for @stopMeasuring.
   ///
   /// In en, this message translates to:
@@ -1189,6 +1201,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unreach.'**
   String get latencyUnreachable;
+
+  /// No description provided for @bestLocationMeasuring.
+  ///
+  /// In en, this message translates to:
+  /// **'Measuring fastest location...'**
+  String get bestLocationMeasuring;
+
+  /// No description provided for @bestLocationUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'No reachable server yet — tap to retry.'**
+  String get bestLocationUnreachable;
+
+  /// No description provided for @bestLocationAutoTag.
+  ///
+  /// In en, this message translates to:
+  /// **'AUTO'**
+  String get bestLocationAutoTag;
+
+  /// No description provided for @activeTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get activeTag;
+
+  /// No description provided for @locationsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} {count, plural, =1{location} other{locations}}'**
+  String locationsCount(int count);
+
+  /// No description provided for @citiesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} {count, plural, =1{city} other{cities}}'**
+  String citiesCount(int count);
 
   /// No description provided for @probeKeptActive.
   ///

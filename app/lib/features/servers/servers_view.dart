@@ -32,10 +32,11 @@ class ServersView extends ConsumerStatefulWidget {
 
 class _ServersViewState extends ConsumerState<ServersView> {
   final _searchController = TextEditingController();
-  int _filter = 0; // 0 all, 1 free (unlocked), 2 pro
   final Set<String> _expandedCountries = <String>{};
+  bool _userToggledExpansion = false;
   ServerNode? _staged;
   bool _bestBusy = false;
+  bool _refreshingAndPinging = false;
   bool _autoSwept = false;
 
   @override
@@ -66,6 +67,84 @@ class _ServersViewState extends ConsumerState<ServersView> {
     return dcNodes.firstWhere((n) => n.hostname == picked.hostname, orElse: () => dcNodes.first);
   }
 
+  /// Resolves the live fastest unlocked datacenter right now from measured
+  /// latency entries (or returns null when none has been confirmed reachable yet).
+  _BestLocationSnapshot _resolveBestLocation(
+    List<ServerNode> unlockedNodes,
+    LatencyState latency,
+  ) {
+    if (unlockedNodes.isEmpty) {
+      return const _BestLocationSnapshot();
+    }
+    final byDc = <int, List<ServerNode>>{};
+    for (final n in unlockedNodes) {
+      byDc.putIfAbsent(n.dcId, () => <ServerNode>[]).add(n);
+    }
+
+    ServerNode? bestNode;
+    HostLatencyEntry? bestEntry;
+    var anyUnreachable = false;
+    var anyUntested = false;
+
+    for (final group in byDc.values) {
+      final entry = latency.dcEntry(group);
+      if (entry == null || entry.state == HostLatencyState.untested) {
+        anyUntested = true;
+        continue;
+      }
+      if (entry.state == HostLatencyState.reachable && entry.rttMs != null) {
+        final candidate = orderSiblingsByLatency(group, latency.byHost).first;
+        if (bestEntry == null ||
+            entry.rttMs! < bestEntry.rttMs! ||
+            (entry.rttMs == bestEntry.rttMs &&
+                candidate.health > (bestNode?.health ?? -1))) {
+          bestEntry = entry;
+          bestNode = candidate;
+        }
+      } else if (entry.state == HostLatencyState.unreachable ||
+          entry.state == HostLatencyState.authError) {
+        anyUnreachable = true;
+      }
+    }
+
+    return _BestLocationSnapshot(
+      node: bestNode,
+      entry: bestEntry,
+      allMeasuredUnreachable:
+          bestNode == null && !latency.sweeping && !anyUntested && anyUnreachable,
+    );
+  }
+
+  /// Single unified Refresh + Ping action: refreshes the server list
+  /// non-destructively (preserving cached servers on failure) and immediately
+  /// measures latency across all unlocked datacenters. Tapping during a sweep
+  /// stops the sweep cleanly.
+  Future<void> _onRefreshOrStop() async {
+    final latency = ref.read(latencyProvider);
+    final latencyNotifier = ref.read(latencyProvider.notifier);
+    if (latency.sweeping) {
+      latencyNotifier.cancelSweep();
+      return;
+    }
+    if (_refreshingAndPinging || ref.read(serversStateProvider).isRefreshing) {
+      return;
+    }
+    setState(() => _refreshingAndPinging = true);
+    try {
+      final updated = await ref.read(serversStateProvider.notifier).refresh();
+      if (!mounted) return;
+      final nodes = updated.isNotEmpty ? updated : ref.read(serversStateProvider).nodes;
+      if (nodes.isNotEmpty) {
+        _autoSwept = true;
+        unawaited(latencyNotifier.measureDatacenters(nodes, force: true));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _refreshingAndPinging = false);
+      }
+    }
+  }
+
   Future<void> _useBestLocation() async {
     if (_bestBusy) return;
     final l = AppLocalizations.of(context);
@@ -77,6 +156,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
       if (!mounted) return;
       final result = ref.read(tunnelProvider);
       if (ok || result.state == TunnelState.connected) {
+        setState(() => _staged = null);
         widget.onConnected();
       } else if (result.error != null) {
         _snack(localizeAppError(l, result.error!.code));
@@ -97,21 +177,23 @@ class _ServersViewState extends ConsumerState<ServersView> {
     if (staged == null) return;
     final l = AppLocalizations.of(context);
     final servers = ref.read(serversStateProvider).nodes;
-    final siblings = servers.where((s) => s.dcId == staged.dcId).toList(growable: false);
+    final siblings = servers.where((s) => s.dcId == staged.dcId && !s.locked).toList(growable: false);
     await ref.read(tunnelProvider.notifier).connect(staged, siblings: siblings);
     if (!mounted) return;
     final result = ref.read(tunnelProvider);
     if (result.state == TunnelState.connected) {
+      setState(() => _staged = null);
       widget.onConnected();
     } else if (result.error != null) {
       _snack(localizeAppError(l, result.error!.code));
     }
   }
 
-  void _maybeAutoMeasure(List<ServerNode> nodes) {
-    if (_autoSwept || nodes.isEmpty) return;
+  void _maybeAutoMeasure(List<ServerNode> nodes, ServersState serversState) {
+    if (_autoSwept || nodes.isEmpty || serversState.isLoading) return;
     final tunnel = ref.read(tunnelProvider);
     if (tunnel.isBusy) return;
+    if (ref.read(latencyProvider).sweeping) return;
     _autoSwept = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -121,6 +203,20 @@ class _ServersViewState extends ConsumerState<ServersView> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String?>(
+      authProvider.select((s) => s.session?.accountKey),
+      (prev, next) {
+        if (prev != next) {
+          setState(() {
+            _autoSwept = false;
+            _staged = null;
+            _expandedCountries.clear();
+            _userToggledExpansion = false;
+          });
+        }
+      },
+    );
+
     final l = AppLocalizations.of(context);
     final c = context.colors;
     final session = ref.watch(authProvider.select((s) => s.session));
@@ -162,108 +258,76 @@ class _ServersViewState extends ConsumerState<ServersView> {
     final latency = ref.watch(latencyProvider);
     final query = _searchController.text.trim().toLowerCase();
 
+    // Only show servers unlocked for this account (Free sees its ~15 allowed
+    // locations; Pro sees all unlocked locations — no redundant filter tabs).
+    final unlockedNodes = serversState.nodes.where((n) => !n.locked).toList(growable: false);
+    final activeDcId = tunnel.state == TunnelState.connected ||
+            tunnel.state == TunnelState.switching ||
+            tunnel.state == TunnelState.reconnecting
+        ? tunnel.node?.dcId
+        : null;
+
+    // Clear stale staged node if it no longer exists in the unlocked list.
+    final staged = (_staged != null && unlockedNodes.any((n) => n.dcId == _staged!.dcId))
+        ? _staged
+        : null;
+
+    final bestLocation = _resolveBestLocation(unlockedNodes, latency);
+    final isBestActive = bestLocation.node != null &&
+        activeDcId == bestLocation.node!.dcId &&
+        tunnel.state == TunnelState.connected;
+
+    final filtered = query.isEmpty
+        ? unlockedNodes
+        : unlockedNodes
+            .where((node) =>
+                node.city.toLowerCase().contains(query) ||
+                node.countryName.toLowerCase().contains(query) ||
+                node.nick.toLowerCase().contains(query) ||
+                node.countryCode.toLowerCase().contains(query))
+            .toList(growable: false);
+    final shownDcCount = filtered.map((n) => n.dcId).toSet().length;
+
     return Column(
       children: [
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
             children: [
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      l.serversTitle,
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.2,
-                        color: c.text,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l.serversTitle,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.25,
+                            color: c.text,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  SecondaryButton(
-                    key: const Key('measureLatencyButton'),
-                    label: latency.sweeping
-                        ? '${latency.completed}/${latency.total}'
-                        : l.measureLatency,
-                    icon: latency.sweeping ? Icons.close : Icons.speed,
-                    onPressed: () {
-                      final notifier = ref.read(latencyProvider.notifier);
-                      if (latency.sweeping) {
-                        notifier.cancelSweep();
-                        return;
-                      }
-                      final nodes = serversState.nodes;
-                      if (nodes.isNotEmpty) {
-                        unawaited(notifier.measureDatacenters(nodes, force: true));
-                      }
-                    },
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton(
-                    tooltip: l.retry,
-                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                    padding: EdgeInsets.zero,
-                    icon: serversState.isRefreshing
-                        ? SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 1.8, color: c.textSecondary),
-                          )
-                        : Icon(Icons.refresh, size: 17, color: c.textSecondary),
-                    onPressed: serversState.isRefreshing
-                        ? null
-                        : () {
-                            _autoSwept = false;
-                            unawaited(ref.read(serversStateProvider.notifier).refresh());
-                          },
+                  _RefreshPingButton(
+                    isRefreshing: serversState.isRefreshing || _refreshingAndPinging,
+                    isSweeping: latency.sweeping,
+                    completed: latency.completed,
+                    total: latency.total,
+                    onTap: _onRefreshOrStop,
                   ),
                 ],
               ),
               const SizedBox(height: 10),
-              InkWell(
-                borderRadius: BorderRadius.circular(11),
-                onTap: _bestBusy ? null : _useBestLocation,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: c.infoDim,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: c.info.withValues(alpha: 0.3)),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.auto_awesome, size: 15, color: c.info),
-                      const SizedBox(width: 9),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              l.bestLocation,
-                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
-                            ),
-                            const SizedBox(height: 1),
-                            Text(
-                              l.bestLocationSubtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 10.5, color: c.textSecondary),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_bestBusy)
-                        SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: c.info),
-                        )
-                      else
-                        Icon(Icons.chevron_right, size: 17, color: c.info),
-                    ],
-                  ),
-                ),
+              _BestLocationCard(
+                snapshot: bestLocation,
+                isActive: isBestActive,
+                isSweeping: latency.sweeping,
+                isBusy: _bestBusy,
+                onTap: isBestActive ? widget.onConnected : _useBestLocation,
               ),
               const SizedBox(height: 10),
               TextField(
@@ -286,24 +350,24 @@ class _ServersViewState extends ConsumerState<ServersView> {
                       : null,
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 9),
               Row(
                 children: [
                   Expanded(
-                    flex: 3,
-                    child: Segmented<int>(
-                      items: [
-                        SegItem(0, l.filterAll),
-                        SegItem(1, l.filterFree),
-                        SegItem(2, l.filterPro),
-                      ],
-                      selected: _filter,
-                      onChanged: (value) => setState(() => _filter = value),
+                    child: Text(
+                      shownDcCount > 0 ? l.locationsCount(shownDcCount) : '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: c.textMuted,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    flex: 2,
+                  SizedBox(
+                    width: 152,
                     child: Segmented<bool>(
                       key: const Key('latencySortToggle'),
                       items: [
@@ -320,7 +384,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 9),
               if (serversState.isStale && serversState.hasNodes && serversState.error != null) ...[
                 AppCard(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -336,9 +400,9 @@ class _ServersViewState extends ConsumerState<ServersView> {
                       ),
                       const SizedBox(width: 6),
                       TextButton(
-                        onPressed: serversState.isRefreshing
+                        onPressed: serversState.isRefreshing || _refreshingAndPinging
                             ? null
-                            : () => unawaited(ref.read(serversStateProvider.notifier).refresh()),
+                            : _onRefreshOrStop,
                         child: Text(l.retry, style: TextStyle(fontSize: 11, color: c.accent)),
                       ),
                     ],
@@ -350,7 +414,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
                 builder: (context) {
                   if (serversState.isLoading && !serversState.hasNodes) {
                     return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      padding: const EdgeInsets.symmetric(vertical: 28),
                       child: Center(
                         child: Column(
                           children: [
@@ -375,53 +439,38 @@ class _ServersViewState extends ConsumerState<ServersView> {
                         const SizedBox(height: 8),
                         SecondaryButton(
                           label: l.retry,
-                          onPressed: () => unawaited(ref.read(serversStateProvider.notifier).refresh()),
+                          onPressed: _onRefreshOrStop,
                         ),
                       ],
                     );
                   }
-                  final nodes = serversState.nodes;
-                  _maybeAutoMeasure(nodes);
-                  final filtered = nodes.where((node) {
-                    if (_filter == 1 && node.isPro) return false;
-                    if (_filter == 2 && !node.isPro) return false;
-                    if (node.locked && _filter == 1) return false;
-                    if (query.isEmpty) return true;
-                    return node.city.toLowerCase().contains(query) ||
-                        node.countryName.toLowerCase().contains(query) ||
-                        node.nick.toLowerCase().contains(query) ||
-                        node.countryCode.toLowerCase().contains(query);
-                  }).toList();
+                  _maybeAutoMeasure(serversState.nodes, serversState);
 
                   if (filtered.isEmpty) {
                     return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      padding: const EdgeInsets.symmetric(vertical: 28),
                       child: Center(
                         child: Text(l.serversEmpty, style: TextStyle(fontSize: 12, color: c.textSecondary)),
                       ),
                     );
                   }
 
-                  final countries = <String, Map<String, dynamic>>{};
+                  final countries = <String, _CountryBucket>{};
                   for (final node in filtered) {
                     final key = '${node.countryCode}|${node.countryName}';
-                    final country = countries.putIfAbsent(
+                    final bucket = countries.putIfAbsent(
                       key,
-                      () => <String, dynamic>{
-                        'code': node.countryCode,
-                        'name': node.countryName,
-                        'dcs': <int, List<ServerNode>>{},
-                      },
+                      () => _CountryBucket(
+                        code: node.countryCode,
+                        name: node.countryName,
+                      ),
                     );
-                    final dcs = country['dcs'] as Map<int, List<ServerNode>>;
-                    dcs.putIfAbsent(node.dcId, () => <ServerNode>[]).add(node);
+                    bucket.dcs.putIfAbsent(node.dcId, () => <ServerNode>[]).add(node);
                   }
 
                   final entries = countries.entries.toList();
                   if (latency.sortByLatency) {
                     entries.sort((a, b) {
-                      final dcsA = a.value['dcs'] as Map<int, List<ServerNode>>;
-                      final dcsB = b.value['dcs'] as Map<int, List<ServerNode>>;
                       int bestRank(Map<int, List<ServerNode>> m) {
                         var best = 3;
                         for (final list in m.values) {
@@ -440,15 +489,14 @@ class _ServersViewState extends ConsumerState<ServersView> {
                         return best;
                       }
 
-                      final rankCmp = bestRank(dcsA).compareTo(bestRank(dcsB));
+                      final rankCmp = bestRank(a.value.dcs).compareTo(bestRank(b.value.dcs));
                       if (rankCmp != 0) return rankCmp;
-                      return bestRtt(dcsA).compareTo(bestRtt(dcsB));
+                      return bestRtt(a.value.dcs).compareTo(bestRtt(b.value.dcs));
                     });
                   }
 
-                  if (_expandedCountries.isEmpty && entries.isNotEmpty) {
-                    _expandedCountries.add(entries.first.key);
-                  }
+                  final defaultExpandedKey =
+                      !_userToggledExpansion && entries.isNotEmpty ? entries.first.key : null;
 
                   return Column(
                     children: [
@@ -456,25 +504,30 @@ class _ServersViewState extends ConsumerState<ServersView> {
                         Padding(
                           padding: const EdgeInsets.only(bottom: 7),
                           child: _CountryGroup(
-                            countryCode: entry.value['code'] as String,
-                            countryName: entry.value['name'] as String,
-                            dcs: entry.value['dcs'] as Map<int, List<ServerNode>>,
+                            countryCode: entry.value.code,
+                            countryName: entry.value.name,
+                            dcs: entry.value.dcs,
                             latency: latency,
                             sortByLatency: latency.sortByLatency,
-                            expanded: _expandedCountries.contains(entry.key) || query.isNotEmpty,
-                            selectedDcId: _staged?.dcId,
-                            activeDcId: tunnel.state == TunnelState.connected ||
-                                    tunnel.state == TunnelState.switching
-                                ? tunnel.node?.dcId
-                                : null,
+                            expanded: query.isNotEmpty ||
+                                _expandedCountries.contains(entry.key) ||
+                                entry.key == defaultExpandedKey,
+                            selectedDcId: staged?.dcId,
+                            activeDcId: activeDcId,
                             onToggle: () => setState(() {
+                              if (!_userToggledExpansion) {
+                                _userToggledExpansion = true;
+                                if (defaultExpandedKey != null) {
+                                  _expandedCountries.add(defaultExpandedKey);
+                                }
+                              }
                               if (!_expandedCountries.remove(entry.key)) {
                                 _expandedCountries.add(entry.key);
                               }
                             }),
                             onPickDc: (dcId, dcNodes) {
-                              if (dcNodes.any((n) => n.locked)) {
-                                _snack(l.serverLockedHint);
+                              if (activeDcId == dcId && tunnel.state == TunnelState.connected) {
+                                setState(() => _staged = null);
                                 return;
                               }
                               final node = _pickHostForDatacenter(dcNodes);
@@ -489,47 +542,386 @@ class _ServersViewState extends ConsumerState<ServersView> {
             ],
           ),
         ),
-        if (_staged != null)
-          Container(
-            padding: const EdgeInsets.fromLTRB(14, 9, 14, 10),
-            decoration: BoxDecoration(
-              color: c.shellBg,
-              border: Border(top: BorderSide(color: c.borderStrong)),
-            ),
-            child: Row(
+        if (staged != null)
+          _StagedServerDock(
+            node: staged,
+            latencyEntry: latency.byHost[staged.hostname],
+            isConnected: tunnel.state == TunnelState.connected,
+            isBusy: tunnel.isBusy,
+            onConnect: _connectStaged,
+            onDismiss: () => setState(() => _staged = null),
+          ),
+      ],
+    );
+  }
+}
+
+class _CountryBucket {
+  _CountryBucket({required this.code, required this.name});
+  final String code;
+  final String name;
+  final Map<int, List<ServerNode>> dcs = <int, List<ServerNode>>{};
+}
+
+class _BestLocationSnapshot {
+  const _BestLocationSnapshot({
+    this.node,
+    this.entry,
+    this.allMeasuredUnreachable = false,
+  });
+
+  final ServerNode? node;
+  final HostLatencyEntry? entry;
+  final bool allMeasuredUnreachable;
+}
+
+/// Unified Refresh + Ping pill with embedded progress bar while sweeping.
+class _RefreshPingButton extends StatelessWidget {
+  const _RefreshPingButton({
+    required this.isRefreshing,
+    required this.isSweeping,
+    required this.completed,
+    required this.total,
+    required this.onTap,
+  });
+
+  final bool isRefreshing;
+  final bool isSweeping;
+  final int completed;
+  final int total;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    final progress = (isSweeping && total > 0) ? (completed / total).clamp(0.0, 1.0) : 0.0;
+    final label = isSweeping
+        ? '$completed/$total'
+        : (isRefreshing ? l.updatingServers : l.refreshServers);
+    final fg = isSweeping ? c.accent : c.text;
+    final borderColor = isSweeping ? c.accent.withValues(alpha: 0.45) : c.borderStrong;
+
+    return Tooltip(
+      message: isSweeping ? l.stopMeasuring : '${l.refreshServers} & ${l.measureLatency}',
+      child: Material(
+        color: isSweeping ? c.accentDim : c.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: borderColor),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const Key('refreshAndPingButton'),
+          onTap: isRefreshing && !isSweeping ? null : onTap,
+          child: SizedBox(
+            height: 32,
+            child: Stack(
+              alignment: Alignment.center,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                if (isSweeping && progress > 0)
+                  Positioned.fill(
+                    child: FractionallySizedBox(
+                      alignment: AlignmentDirectional.centerStart,
+                      widthFactor: progress,
+                      child: Container(color: c.accent.withValues(alpha: 0.14)),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (isRefreshing && !isSweeping)
+                        SizedBox(
+                          width: 12.5,
+                          height: 12.5,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: c.accent,
+                          ),
+                        )
+                      else
+                        Icon(
+                          isSweeping ? Icons.close_rounded : Icons.sync_rounded,
+                          size: 14.5,
+                          color: isSweeping ? c.accent : c.textSecondary,
+                        ),
+                      const SizedBox(width: 5.5),
                       Text(
-                        '${l.selectedServer}: ${_staged!.city}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
-                      ),
-                      const SizedBox(height: 1),
-                      Directionality(
-                        textDirection: TextDirection.ltr,
-                        child: Text(
-                          _staged!.hostname,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 10.5, color: c.textMuted),
+                        label,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: fg,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                AccentButton(
-                  label: tunnel.state == TunnelState.connected ? l.switchServer : l.connectToServer,
-                  onPressed: tunnel.isBusy ? null : _connectStaged,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Live Best Location card showing the fastest unlocked server name and RTT.
+class _BestLocationCard extends StatelessWidget {
+  const _BestLocationCard({
+    required this.snapshot,
+    required this.isActive,
+    required this.isSweeping,
+    required this.isBusy,
+    required this.onTap,
+  });
+
+  final _BestLocationSnapshot snapshot;
+  final bool isActive;
+  final bool isSweeping;
+  final bool isBusy;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    final best = snapshot.node;
+    final rtt = snapshot.entry?.rttMs;
+    final subtitle = best != null
+        ? '${best.countryName} · ${best.city.isEmpty ? best.nick : best.city}'
+        : (isSweeping
+            ? l.bestLocationMeasuring
+            : (snapshot.allMeasuredUnreachable
+                ? l.bestLocationUnreachable
+                : l.bestLocationSubtitle));
+
+    final rttColor = rtt == null
+        ? c.textSecondary
+        : (rtt < 180 ? c.success : (rtt < 400 ? c.warn : c.danger));
+    final rttBg = rtt == null
+        ? c.surfaceMuted
+        : (rtt < 180 ? c.successDim : (rtt < 400 ? c.warnDim : c.dangerDim));
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: const Key('bestLocationCard'),
+        borderRadius: BorderRadius.circular(13),
+        onTap: isBusy ? null : onTap,
+        child: Ink(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(13),
+            gradient: LinearGradient(
+              begin: AlignmentDirectional.topStart,
+              end: AlignmentDirectional.bottomEnd,
+              colors: [
+                c.accentDim,
+                c.surface,
+              ],
+            ),
+            border: Border.all(color: c.accent.withValues(alpha: 0.32)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: c.accent.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: c.accent.withValues(alpha: 0.28)),
+                ),
+                child: best != null
+                    ? CountryBadge(countryCode: best.countryCode, compact: true)
+                    : Icon(Icons.auto_awesome_rounded, size: 17, color: c.accent),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            l.bestLocation,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: c.text,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: (isActive ? c.success : c.accent).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            isActive ? l.activeTag : l.bestLocationAutoTag,
+                            style: TextStyle(
+                              fontSize: 8.8,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: isActive ? 0.2 : 0.45,
+                              color: isActive ? c.success : c.accent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: best != null ? FontWeight.w500 : FontWeight.w400,
+                        color: snapshot.allMeasuredUnreachable ? c.danger : c.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (isBusy || (best == null && isSweeping))
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
+                )
+              else ...[
+                if (rtt != null) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: rttBg,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Directionality(
+                      textDirection: TextDirection.ltr,
+                      child: Text(
+                        formatLatency(rtt),
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: rttColor,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                ],
+                Icon(Icons.chevron_right_rounded, size: 18, color: c.accent),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StagedServerDock extends StatelessWidget {
+  const _StagedServerDock({
+    required this.node,
+    required this.latencyEntry,
+    required this.isConnected,
+    required this.isBusy,
+    required this.onConnect,
+    required this.onDismiss,
+  });
+
+  final ServerNode node;
+  final HostLatencyEntry? latencyEntry;
+  final bool isConnected;
+  final bool isBusy;
+  final VoidCallback onConnect;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    final sub = node.nick.isNotEmpty
+        ? '${node.countryName} · ${node.nick}'
+        : node.countryName;
+    final hasReachableRtt = latencyEntry?.state == HostLatencyState.reachable &&
+        latencyEntry?.rttMs != null;
+    final rtt = latencyEntry?.rttMs ?? 0;
+    final rttColor = rtt < 180 ? c.success : (rtt < 400 ? c.warn : c.danger);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+      decoration: BoxDecoration(
+        color: c.shellBg,
+        border: Border(top: BorderSide(color: c.borderStrong)),
+      ),
+      child: Row(
+        children: [
+          CountryBadge(countryCode: node.countryCode, compact: true),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  node.city.isEmpty ? node.nick : node.city,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: c.text),
+                ),
+                const SizedBox(height: 1),
+                Text.rich(
+                  TextSpan(
+                    style: TextStyle(fontSize: 10.5, color: c.textMuted),
+                    children: [
+                      TextSpan(text: sub),
+                      if (hasReachableRtt) ...[
+                        const TextSpan(text: ' · '),
+                        TextSpan(
+                          text: formatLatency(rtt),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: rttColor,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
           ),
-      ],
+          IconButton(
+            tooltip: l.cancel,
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            padding: EdgeInsets.zero,
+            onPressed: onDismiss,
+            icon: Icon(Icons.close_rounded, size: 16, color: c.textMuted),
+          ),
+          const SizedBox(width: 4),
+          AccentButton(
+            label: isConnected ? l.switchServer : l.connectToServer,
+            onPressed: isBusy ? null : onConnect,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -610,8 +1002,8 @@ class _CountryGroup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
     final c = context.colors;
-    final totalHosts = dcs.values.fold<int>(0, (sum, list) => sum + list.length);
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final dcEntries = dcs.entries.toList();
     if (sortByLatency) {
@@ -622,12 +1014,15 @@ class _CountryGroup extends StatelessWidget {
       });
     }
     final bestCountry = latency.countryBestEntry(dcs);
+    final hasActive = activeDcId != null && dcs.containsKey(activeDcId);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: c.surface,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: c.border),
+    return Material(
+      color: c.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: hasActive ? c.success.withValues(alpha: 0.38) : c.border,
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -635,36 +1030,55 @@ class _CountryGroup extends StatelessWidget {
           InkWell(
             onTap: onToggle,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
               child: Row(
                 children: [
                   CountryBadge(countryCode: countryCode, compact: true),
                   const SizedBox(width: 9),
                   Expanded(
-                    child: Text(
-                      countryName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                countryName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
+                              ),
+                            ),
+                            if (hasActive && !expanded) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: c.success,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (dcEntries.length > 1)
+                          Text(
+                            l.citiesCount(dcEntries.length),
+                            style: TextStyle(fontSize: 10, color: c.textMuted),
+                          ),
+                      ],
                     ),
                   ),
                   if (bestCountry != null) ...[
                     _LatencyPill(entry: bestCountry),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                   ],
-                  Text(
-                    '$totalHosts',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: c.textMuted,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                  const SizedBox(width: 4),
                   AnimatedRotation(
                     turns: expanded ? 0.5 : 0,
                     duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 180),
-                    child: Icon(Icons.keyboard_arrow_down, size: 17, color: c.textMuted),
+                    child: Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: c.textMuted),
                   ),
                 ],
               ),
@@ -685,8 +1099,6 @@ class _CountryGroup extends StatelessWidget {
                             nick: dc.value.first.nick,
                             hostCount: dc.value.length,
                             health: dc.value.first.health,
-                            isPro: dc.value.first.isPro,
-                            locked: dc.value.every((n) => n.locked),
                             latencyEntry: latency.dcEntry(dc.value),
                             selected: selectedDcId == dc.key,
                             active: activeDcId == dc.key,
@@ -709,8 +1121,6 @@ class _DatacenterTile extends StatelessWidget {
     required this.nick,
     required this.hostCount,
     required this.health,
-    required this.isPro,
-    required this.locked,
     required this.latencyEntry,
     required this.selected,
     required this.active,
@@ -721,8 +1131,6 @@ class _DatacenterTile extends StatelessWidget {
   final String nick;
   final int hostCount;
   final int health;
-  final bool isPro;
-  final bool locked;
   final HostLatencyEntry? latencyEntry;
   final bool selected;
   final bool active;
@@ -732,78 +1140,73 @@ class _DatacenterTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? c.accentDim : c.surfaceInset,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: selected ? c.accentGlow : c.border),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: health > 0 ? c.success : c.textMuted,
+
+    final bgColor = active
+        ? c.successDim.withValues(alpha: 0.65)
+        : (selected ? c.accentDim : c.surfaceInset);
+    final borderColor = active
+        ? c.success.withValues(alpha: 0.45)
+        : (selected ? c.accent.withValues(alpha: 0.48) : c.border);
+
+    return Material(
+      color: bgColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(9),
+        side: BorderSide(color: borderColor),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+          child: Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: active
+                      ? c.success
+                      : (health > 0 ? c.success.withValues(alpha: 0.65) : c.textMuted),
+                ),
               ),
-            ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          city,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            city,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w600, color: c.text),
+                          ),
                         ),
-                      ),
-                      if (active) ...[
-                        const SizedBox(width: 5),
-                        Icon(Icons.check_circle, size: 13, color: c.accent),
+                        if (active) ...[
+                          const SizedBox(width: 5),
+                          Icon(Icons.check_circle_rounded, size: 13.5, color: c.success),
+                        ],
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    '$nick · ${l.hostsCount(hostCount)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 10.5, color: c.textMuted),
-                  ),
-                ],
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      nick.isNotEmpty
+                          ? '$nick · ${l.hostsCount(hostCount)}'
+                          : l.hostsCount(hostCount),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10.5, color: c.textMuted),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            if (!locked) ...[
               _LatencyPill(entry: latencyEntry),
-              const SizedBox(width: 7),
             ],
-            if (isPro)
-              StatusBadge(
-                text: l.serverProTag,
-                foreground: c.warn,
-                background: c.warnDim,
-              )
-            else
-              StatusBadge(
-                text: l.serverFreeTag,
-                foreground: c.accent,
-                background: c.accentDim,
-              ),
-            if (locked) ...[
-              const SizedBox(width: 6),
-              Icon(Icons.lock_outline, size: 14, color: c.textMuted),
-            ],
-          ],
+          ),
         ),
       ),
     );

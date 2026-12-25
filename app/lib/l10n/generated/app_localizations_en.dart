@@ -585,10 +585,51 @@ class AppLocalizationsEn extends AppLocalizations {
   String get measureLatency => 'Ping';
 
   @override
+  String get refreshServers => 'Refresh';
+
+  @override
+  String get updatingServers => 'Updating...';
+
+  @override
   String get stopMeasuring => 'Stop';
 
   @override
   String get latencyUnreachable => 'Unreach.';
+
+  @override
+  String get bestLocationMeasuring => 'Measuring fastest location...';
+
+  @override
+  String get bestLocationUnreachable =>
+      'No reachable server yet — tap to retry.';
+
+  @override
+  String get bestLocationAutoTag => 'AUTO';
+
+  @override
+  String get activeTag => 'Active';
+
+  @override
+  String locationsCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'locations',
+      one: 'location',
+    );
+    return '$count $_temp0';
+  }
+
+  @override
+  String citiesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'cities',
+      one: 'city',
+    );
+    return '$count $_temp0';
+  }
 
   @override
   String get probeKeptActive => 'Check timed out — tunnel stayed active.';

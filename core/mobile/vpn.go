@@ -76,8 +76,10 @@ func StartTunnel(configJSON string, bridge PlatformBridge) error {
 		return errors.New("platform bridge is required")
 	}
 	mySeq := startSeq.Add(1)
-	stopTunnelInternal()
 
+	// Pre-resolve proxy hostnames BEFORE tearing down an active tunnel so
+	// switching servers does not leave DNS and traffic unprotected during the
+	// multi-second DNS bootstrap window.
 	startAt := time.Now()
 	resolveStart := time.Now()
 	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -88,6 +90,8 @@ func StartTunnel(configJSON string, bridge PlatformBridge) error {
 	if startSeq.Load() != mySeq {
 		return errors.New("start cancelled")
 	}
+
+	stopTunnelInternal()
 
 	platform := &androidPlatform{
 		bridge:  bridge,

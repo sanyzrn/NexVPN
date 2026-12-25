@@ -184,13 +184,14 @@ func (r *Runner) Start(configJSON string) error {
 // StartWithContext validates and starts the sing-box instance using a caller
 // context (for example, carrying an Android adapter.PlatformInterface).
 // Config parsing and proxy credentials remain strictly in memory.
+//
+// Config parsing and box construction happen BEFORE closing any active
+// instance so malformed or unconstructable configs never tear down a working
+// tunnel. (True zero-gap outbound hot-swap without restarting TUN requires a
+// persistent outbound wrapper and is tracked separately.)
 func (r *Runner) StartWithContext(parentCtx context.Context, configJSON string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	if r.instance != nil {
-		r.stopLocked()
-	}
 
 	if parentCtx == nil {
 		parentCtx = baseContext()
@@ -206,6 +207,11 @@ func (r *Runner) StartWithContext(parentCtx context.Context, configJSON string) 
 		cancel()
 		return fmt.Errorf("create core: %w", err)
 	}
+
+	if r.instance != nil {
+		r.stopLocked()
+	}
+
 	if err := instance.Start(); err != nil {
 		cancel()
 		_ = instance.Close()

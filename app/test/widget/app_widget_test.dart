@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -111,6 +113,35 @@ class _CaptchaProvider extends FakeVpnProvider {
     solution = captchaSolution;
     trail = captchaTrail;
     return LoginResult(outcome: LoginOutcome.authenticated, session: session);
+  }
+}
+
+class _CountingVpnProvider extends FakeVpnProvider {
+  _CountingVpnProvider({super.nodes});
+  int serverCalls = 0;
+
+  @override
+  Future<List<ServerNode>> fetchServers(AuthSession session) async {
+    serverCalls++;
+    return nodes;
+  }
+}
+
+class _BlockingStartEngine extends FakeTunnelEngine {
+  final Completer<void> startGate = Completer<void>();
+
+  @override
+  Future<void> start(String configJson, {String? probeConfigJson}) async {
+    startedConfigs.add(configJson);
+    await startGate.future;
+  }
+
+  @override
+  Future<void> stop() async {
+    await super.stop();
+    if (!startGate.isCompleted) {
+      startGate.completeError(const AppError(AppErrorCode.coreStartFailed, detail: 'cancelled'));
+    }
   }
 }
 
@@ -451,6 +482,190 @@ void main() {
       await tester.ensureVisible(find.text(label));
       expect(find.text(label), findsOneWidget);
     }
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final size in const <Size>[Size(390, 800), Size(404, 580)]) {
+    testWidgets('header status pill is geometrically centered at ${size.width.toInt()}x${size.height.toInt()}', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final store = InMemoryCredentialStore();
+      await store.writeSessionAuthHash('session-hash-123');
+      await pumpApp(
+        tester,
+        provider: FakeVpnProvider(nodes: <ServerNode>[testNode()]),
+        store: store,
+        engine: FakeTunnelEngine(probeResults: const [
+          ProbeResult(ok: true, status: ProbeStatus.ok, rttMs: 31, target: 'cp.cloudflare.com:443'),
+        ]),
+      );
+
+      await tester.tap(find.byKey(const Key('connectButton')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      final pillRect = tester.getRect(find.byKey(const Key('headerStatusPill')));
+      expect(
+        (pillRect.center.dx - size.width / 2).abs(),
+        lessThanOrEqualTo(0.5),
+        reason: 'Connected pill should sit at true horizontal center for $size',
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final size in const <Size>[Size(360, 480), Size(404, 580)]) {
+    testWidgets('servers tab hides filter tabs and locked nodes, shows live best location, unifies refresh+ping, and handles staging/toggle at ${size.width.toInt()}x${size.height.toInt()}', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final store = InMemoryCredentialStore();
+      await store.writeSessionAuthHash('session-hash-123');
+      final provider = _CountingVpnProvider(nodes: const <ServerNode>[
+        ServerNode(
+          dcId: 1,
+          city: 'Bucharest',
+          nick: 'otp',
+          countryCode: 'RO',
+          countryName: 'Romania',
+          hostname: 'ro1.example.com',
+          weight: 5,
+          health: 2,
+          isPro: false,
+          locked: false,
+        ),
+        ServerNode(
+          dcId: 2,
+          city: 'Frankfurt',
+          nick: 'fra',
+          countryCode: 'DE',
+          countryName: 'Germany',
+          hostname: 'de1.example.com',
+          weight: 5,
+          health: 2,
+          isPro: false,
+          locked: false,
+        ),
+        ServerNode(
+          dcId: 3,
+          city: 'Zurich',
+          nick: 'zrh',
+          countryCode: 'CH',
+          countryName: 'Switzerland',
+          hostname: 'ch1.example.com',
+          weight: 5,
+          health: 2,
+          isPro: true,
+          locked: true,
+        ),
+      ]);
+      await pumpApp(
+        tester,
+        provider: provider,
+        store: store,
+        engine: FakeTunnelEngine(probeResults: const [
+          ProbeResult(ok: true, status: ProbeStatus.ok, rttMs: 42, target: 'cp.cloudflare.com:443'),
+        ]),
+      );
+
+      // Autopilot connects to fastest measured DC (Frankfurt, 95 ms).
+      await tester.tap(find.byKey(const Key('connectButton')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      await tester.tap(find.text('Servers'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // No All/Free/Pro filter tabs and no locked Pro server.
+      expect(find.text('All'), findsNothing);
+      expect(find.text('Free'), findsNothing);
+      expect(find.text('Pro'), findsNothing);
+      expect(find.text('Switzerland'), findsNothing);
+      expect(find.text('2 locations'), findsOneWidget);
+
+      // Best location card shows fastest unlocked location name + ping.
+      final bestCard = find.byKey(const Key('bestLocationCard'));
+      expect(find.descendant(of: bestCard, matching: find.text('Germany · Frankfurt')), findsOneWidget);
+      expect(find.descendant(of: bestCard, matching: find.text('95 ms')), findsOneWidget);
+
+      // Unified refresh+ping button triggers refresh + sweep cleanly.
+      final beforeRefreshCalls = provider.serverCalls;
+      await tester.tap(find.byKey(const Key('refreshAndPingButton')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(provider.serverCalls, greaterThan(beforeRefreshCalls));
+
+      // Default-expanded first country (Romania) collapses and re-expands cleanly.
+      expect(find.text('Bucharest'), findsOneWidget);
+      await tester.tap(find.text('Romania'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Bucharest'), findsNothing);
+      await tester.tap(find.text('Romania'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Bucharest'), findsOneWidget);
+
+      // Tapping non-active Bucharest stages Switch server without overflow; dismiss clears it.
+      await tester.tap(find.text('Bucharest'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Switch server'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Switch server'), findsNothing);
+
+      // Expand Germany, tap already-connected Frankfurt -> does NOT stage "Switch server".
+      await tester.ensureVisible(find.text('Germany'));
+      await tester.tap(find.text('Germany'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.ensureVisible(find.text('Frankfurt'));
+      await tester.tap(find.text('Frankfurt'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Switch server'), findsNothing);
+
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Cancel button cancels an in-flight manual connect despite pending connect action', (tester) async {
+    final store = InMemoryCredentialStore();
+    await store.writeSessionAuthHash('session-hash-123');
+    final engine = _BlockingStartEngine();
+    await pumpApp(
+      tester,
+      provider: FakeVpnProvider(nodes: <ServerNode>[testNode()]),
+      store: store,
+      engine: engine,
+    );
+
+    await tester.tap(find.byKey(const Key('connectButton')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('Cancel'), findsWidgets);
+
+    // Tapping Cancel MUST NOT be swallowed by ConnectView's connect lock.
+    await tester.tap(find.byKey(const Key('connectButton')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(engine.stops, greaterThanOrEqualTo(1));
+    expect(find.text('Not connected'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 }
