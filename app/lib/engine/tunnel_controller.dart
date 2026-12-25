@@ -161,6 +161,7 @@ class TunnelController {
   TunnelPhase _phase = TunnelPhase.idle;
   bool _isCancelling = false;
   ServerNode? _node;
+  ServerNode? _connectedNode;
   List<ServerNode> _activeSiblings = const <ServerNode>[];
   AuthSession? _activeSession;
   String? _activeHost;
@@ -183,6 +184,10 @@ class TunnelController {
   bool _networkLost = false;
   bool _coreRunning = false;
   bool _healthCheckInFlight = false;
+  bool _autoSwitchInFlight = false;
+  bool _activeOpIsAutoSwitch = false;
+  bool _pausedByNetworkLoss = false;
+  bool _switchCommittedToEngine = false;
   Timer? _healthTimer;
   Timer? _retrySearchTimer;
   final List<DateTime> _switchTimestamps = <DateTime>[];
@@ -237,10 +242,38 @@ class TunnelController {
     _autoSwitchIntervalSeconds = safeInterval;
     if (!enabled) {
       _cancelHealthTimers();
+      // Abort any in-flight auto-switch search / pre-commit switch immediately
+      // so turning Auto-switch off never completes a pending server change.
+      if ((_activeOpIsAutoSwitch || _autoSwitchInFlight || _state == TunnelState.reconnecting) &&
+          !_switchCommittedToEngine &&
+          !_isCancelling) {
+        _opGen++;
+        _restoreAfterAbortedAutoSwitch();
+      }
     } else if (_state == TunnelState.connected && !_manualDisconnect && !_networkLost) {
       _scheduleHealthCheck();
     }
     if (changed) _notify();
+  }
+
+  void _restoreAfterAbortedAutoSwitch() {
+    _cancelHealthTimers();
+    _autoSwitchInFlight = false;
+    _activeOpIsAutoSwitch = false;
+    _pausedByNetworkLoss = false;
+    _isCancelling = false;
+    _phase = TunnelPhase.idle;
+    if (_coreRunning && _connectedNode != null) {
+      _state = TunnelState.connected;
+      _node = _connectedNode;
+      _error = null;
+    } else if (_state == TunnelState.reconnecting || _state == TunnelState.switching) {
+      _state = TunnelState.disconnected;
+      _activeHost = null;
+      _activePort = null;
+      _tunAddress = null;
+    }
+    _notify();
   }
 
   List<int> get candidatePorts =>
@@ -301,7 +334,10 @@ class TunnelController {
         timeoutMs: 4500,
         detailed: false,
       );
-      if (gen != _opGen || _manualDisconnect || _state != TunnelState.connected) {
+      if (gen != _opGen ||
+          !_autoSwitchEnabled ||
+          _manualDisconnect ||
+          _state != TunnelState.connected) {
         return;
       }
       if (first.ok) {
@@ -321,7 +357,11 @@ class TunnelController {
       if (_confirmDelay > Duration.zero) {
         await Future<void>.delayed(_confirmDelay);
       }
-      if (gen != _opGen || _manualDisconnect || _networkLost || _state != TunnelState.connected) {
+      if (gen != _opGen ||
+          !_autoSwitchEnabled ||
+          _manualDisconnect ||
+          _networkLost ||
+          _state != TunnelState.connected) {
         return;
       }
       final confirm = await _engine.probe(
@@ -329,7 +369,11 @@ class TunnelController {
         timeoutMs: 4500,
         detailed: false,
       );
-      if (gen != _opGen || _manualDisconnect || _networkLost || _state != TunnelState.connected) {
+      if (gen != _opGen ||
+          !_autoSwitchEnabled ||
+          _manualDisconnect ||
+          _networkLost ||
+          _state != TunnelState.connected) {
         return;
       }
       if (confirm.ok) {
@@ -379,6 +423,7 @@ class TunnelController {
         preferReload: _coreRunning,
       );
       if (gen != _opGen || _manualDisconnect) return;
+      _connectedNode = node;
       _state = TunnelState.connected;
       _phase = TunnelPhase.idle;
       _error = null;
@@ -393,18 +438,36 @@ class TunnelController {
     }
   }
 
-  Future<void> _triggerAutoSwitch(int gen) async {
-    if (_manualDisconnect || _networkLost || gen != _opGen) return;
+  Future<void> _triggerAutoSwitch(int gen, {bool isRetry = false}) async {
+    if (_manualDisconnect || gen != _opGen) return;
+    if (!_autoSwitchEnabled) {
+      if (_state == TunnelState.reconnecting) {
+        _restoreAfterAbortedAutoSwitch();
+      }
+      return;
+    }
+    if (_networkLost) {
+      if (_state == TunnelState.reconnecting) {
+        _pausedByNetworkLoss = true;
+      }
+      return;
+    }
     final session = _activeSession;
-    final failedNode = _node;
+    final failedNode = _connectedNode ?? _node;
     final finder = _findReplacementCandidates;
-    if (session == null || failedNode == null || finder == null) return;
+    if (session == null || failedNode == null || finder == null) {
+      if (_state == TunnelState.reconnecting) {
+        _restoreAfterAbortedAutoSwitch();
+      }
+      return;
+    }
 
     final now = _now();
     _pruneSwitchHistory(now);
 
-    // Enforce anti-flap cooldown between consecutive automatic switches.
-    if (_switchTimestamps.isNotEmpty) {
+    // Enforce anti-flap cooldown between consecutive automatic switches, but
+    // never leave an already-reconnecting state stranded without a retry timer.
+    if (!isRetry && _switchTimestamps.isNotEmpty) {
       final elapsed = now.difference(_switchTimestamps.last);
       if (elapsed < _minSwitchCooldown) {
         _logger?.info('auto-switch deferred by cooldown (${elapsed.inSeconds}s)');
@@ -416,6 +479,9 @@ class TunnelController {
     if (_switchTimestamps.length >= _maxSwitchesPerWindow) {
       _logger?.error('auto-switch circuit breaker triggered; stopping to avoid loop');
       _cancelHealthTimers();
+      _autoSwitchInFlight = false;
+      _activeOpIsAutoSwitch = false;
+      _pausedByNetworkLoss = false;
       _opGen++;
       await _safeStop();
       _fail(const AppError(
@@ -427,6 +493,9 @@ class TunnelController {
 
     final switchGen = ++_opGen;
     _cancelHealthTimers();
+    _pausedByNetworkLoss = false;
+    _autoSwitchInFlight = true;
+    _activeOpIsAutoSwitch = true;
     _switchTimestamps.add(now);
     _dcCooldowns[failedNode.dcId] = now.add(_dcCooldownDuration);
     _reconnectAttempt = _switchTimestamps.length;
@@ -438,51 +507,82 @@ class TunnelController {
     _error = null;
     _notify();
 
-    List<ServerCandidate> replacements = const <ServerCandidate>[];
     try {
-      replacements = await finder(
-        session: session,
-        excludeDcId: failedNode.dcId,
-        cooldowns: Map<int, DateTime>.from(_dcCooldowns),
-        ports: candidatePorts,
-        excludeTunIp: _tunAddress,
-      );
-    } catch (_) {
-      replacements = const <ServerCandidate>[];
-    }
-    if (switchGen != _opGen || _manualDisconnect || _networkLost) return;
-
-    if (replacements.isEmpty) {
-      if (_switchTimestamps.length >= _maxSwitchesPerWindow) {
-        _logger?.error('no healthy server found and auto-switch limit reached');
-        await _safeStop();
-        _fail(const AppError(
-          AppErrorCode.autoSwitchExhausted,
-          detail: 'no healthy replacement server reachable',
-        ));
+      List<ServerCandidate> replacements = const <ServerCandidate>[];
+      try {
+        replacements = await finder(
+          session: session,
+          excludeDcId: failedNode.dcId,
+          cooldowns: Map<int, DateTime>.from(_dcCooldowns),
+          ports: candidatePorts,
+          excludeTunIp: _tunAddress,
+        );
+      } catch (_) {
+        replacements = const <ServerCandidate>[];
+      }
+      if (switchGen != _opGen || _manualDisconnect) return;
+      if (!_autoSwitchEnabled) {
+        _restoreAfterAbortedAutoSwitch();
         return;
       }
-      final retryDelay = _retryBackoffOverride ??
-          Duration(seconds: (_autoSwitchIntervalSeconds * 2).clamp(15, 60));
-      _logger?.warn('no healthy replacement found; retrying search in ${retryDelay.inSeconds}s');
-      _retrySearchTimer = Timer(retryDelay, () {
-        if (switchGen == _opGen && !_manualDisconnect && !_networkLost) {
-          unawaited(_triggerAutoSwitch(switchGen));
-        }
-      });
-      return;
-    }
+      if (_networkLost) {
+        _pausedByNetworkLoss = true;
+        return;
+      }
 
-    _lastSwitchFromDcId = failedNode.dcId;
-    _lastSwitchReason = 'traffic_lost';
-    await _establish(
-      gen: switchGen,
-      session: session,
-      primary: replacements.first,
-      fallbacks: replacements.skip(1).toList(growable: false),
-      switching: true,
-      isAutoSwitch: true,
-    );
+      if (replacements.isEmpty) {
+        if (_switchTimestamps.length >= _maxSwitchesPerWindow) {
+          _logger?.error('no healthy server found and auto-switch limit reached');
+          await _safeStop();
+          _fail(const AppError(
+            AppErrorCode.autoSwitchExhausted,
+            detail: 'no healthy replacement server reachable',
+          ));
+          return;
+        }
+        final retryDelay = _retryBackoffOverride ??
+            Duration(seconds: (_autoSwitchIntervalSeconds * 2).clamp(15, 60));
+        _logger?.warn('no healthy replacement found; retrying search in ${retryDelay.inSeconds}s');
+        _retrySearchTimer = Timer(retryDelay, () {
+          if (switchGen != _opGen || _manualDisconnect) return;
+          if (!_autoSwitchEnabled) {
+            _restoreAfterAbortedAutoSwitch();
+            return;
+          }
+          if (_networkLost) {
+            _pausedByNetworkLoss = true;
+            return;
+          }
+          unawaited(_triggerAutoSwitch(switchGen, isRetry: true));
+        });
+        return;
+      }
+
+      _lastSwitchFromDcId = failedNode.dcId;
+      _lastSwitchReason = 'traffic_lost';
+      await _establish(
+        gen: switchGen,
+        session: session,
+        primary: replacements.first,
+        fallbacks: replacements.skip(1).toList(growable: false),
+        switching: true,
+        isAutoSwitch: true,
+      );
+    } finally {
+      if (switchGen == _opGen) {
+        _autoSwitchInFlight = false;
+        _activeOpIsAutoSwitch = false;
+        // Guarantee we never remain stranded in `reconnecting` with neither a
+        // retry timer nor a network-loss pause flag waiting to resume.
+        if (_state == TunnelState.reconnecting &&
+            !_pausedByNetworkLoss &&
+            _retrySearchTimer == null &&
+            !_manualDisconnect &&
+            !_isCancelling) {
+          _restoreAfterAbortedAutoSwitch();
+        }
+      }
+    }
   }
 
   void _onEngineEvent(EngineEvent event) {
@@ -493,10 +593,27 @@ class TunnelController {
       if (reason == 'lost') {
         _networkLost = true;
         _cancelHealthTimers();
+        if (_state == TunnelState.reconnecting && !_manualDisconnect && !_isCancelling) {
+          _pausedByNetworkLoss = true;
+          if (!_switchCommittedToEngine) {
+            _opGen++;
+            _autoSwitchInFlight = false;
+            _activeOpIsAutoSwitch = false;
+          }
+        }
       } else {
         _networkLost = false;
         _dcCooldowns.clear();
-        if (_state == TunnelState.connected && _autoSwitchEnabled && !_manualDisconnect) {
+        if (_state == TunnelState.reconnecting && !_manualDisconnect && !_isCancelling) {
+          if (_pausedByNetworkLoss || (!_autoSwitchInFlight && _retrySearchTimer == null)) {
+            _pausedByNetworkLoss = false;
+            if (_autoSwitchEnabled && _activeSession != null && (_connectedNode ?? _node) != null) {
+              unawaited(_triggerAutoSwitch(_opGen, isRetry: true));
+            } else {
+              _restoreAfterAbortedAutoSwitch();
+            }
+          }
+        } else if (_state == TunnelState.connected && _autoSwitchEnabled && !_manualDisconnect) {
           _scheduleHealthCheck();
         }
       }
@@ -515,6 +632,11 @@ class TunnelController {
         _logger?.error('core terminated unexpectedly while connected');
         _cancelHealthTimers();
         _coreRunning = false;
+        _autoSwitchInFlight = false;
+        _activeOpIsAutoSwitch = false;
+        _pausedByNetworkLoss = false;
+        _switchCommittedToEngine = false;
+        _connectedNode = null;
         _opGen++;
         _activeHost = null;
         _activePort = null;
@@ -532,6 +654,11 @@ class TunnelController {
       _logger?.error('runtime core error: ${event.error?.code.name ?? 'unknown'}');
       _cancelHealthTimers();
       _coreRunning = false;
+      _autoSwitchInFlight = false;
+      _activeOpIsAutoSwitch = false;
+      _pausedByNetworkLoss = false;
+      _switchCommittedToEngine = false;
+      _connectedNode = null;
       _opGen++;
       _activeHost = null;
       _activePort = null;
@@ -553,6 +680,9 @@ class TunnelController {
     if (isBusy) return;
     _manualDisconnect = false;
     _networkLost = false;
+    _pausedByNetworkLoss = false;
+    _autoSwitchInFlight = false;
+    _activeOpIsAutoSwitch = false;
     _cancelHealthTimers();
     _switchTimestamps.clear();
     _reconnectAttempt = 0;
@@ -586,6 +716,7 @@ class TunnelController {
     required bool isAutoSwitch,
   }) async {
     _activeSession = session;
+    _activeOpIsAutoSwitch = isAutoSwitch;
     _state = switching ? TunnelState.switching : TunnelState.connecting;
     _phase = isAutoSwitch ? TunnelPhase.autoSwitching : TunnelPhase.resolving;
     _isCancelling = false;
@@ -612,6 +743,17 @@ class TunnelController {
       return;
     }
     if (gen != _opGen || _manualDisconnect) return;
+    if (isAutoSwitch && !_autoSwitchEnabled) {
+      _restoreAfterAbortedAutoSwitch();
+      return;
+    }
+    if (isAutoSwitch && _networkLost) {
+      _state = TunnelState.reconnecting;
+      _phase = TunnelPhase.findingHealthyServer;
+      _pausedByNetworkLoss = true;
+      _notify();
+      return;
+    }
 
     // Bound total datacenter attempts (preferred + up to 2 fallback DCs).
     final dcAttempts = <ServerCandidate>[
@@ -628,6 +770,17 @@ class TunnelController {
     for (var i = 0; i < maxDcAttempts; i++) {
       final attempt = dcAttempts[i];
       if (gen != _opGen || _manualDisconnect) return;
+      if (isAutoSwitch && !_autoSwitchEnabled) {
+        _restoreAfterAbortedAutoSwitch();
+        return;
+      }
+      if (isAutoSwitch && _networkLost) {
+        _state = TunnelState.reconnecting;
+        _phase = TunnelPhase.findingHealthyServer;
+        _pausedByNetworkLoss = true;
+        _notify();
+        return;
+      }
       final candidates = <ServerNode>[
         attempt.node,
         ...attempt.siblings.where(
@@ -646,6 +799,17 @@ class TunnelController {
         do {
           retrySamePortAfter407 = false;
           if (gen != _opGen || _manualDisconnect) return;
+          if (isAutoSwitch && !_autoSwitchEnabled) {
+            _restoreAfterAbortedAutoSwitch();
+            return;
+          }
+          if (isAutoSwitch && _networkLost) {
+            _state = TunnelState.reconnecting;
+            _phase = TunnelPhase.findingHealthyServer;
+            _pausedByNetworkLoss = true;
+            _notify();
+            return;
+          }
 
           var ordered = candidates;
           if (_latencyProber != null) {
@@ -737,6 +901,18 @@ class TunnelController {
           }
 
           if (skipRemainingPortsForDc) break;
+          if (gen != _opGen || _manualDisconnect) return;
+          if (isAutoSwitch && !_autoSwitchEnabled) {
+            _restoreAfterAbortedAutoSwitch();
+            return;
+          }
+          if (isAutoSwitch && _networkLost) {
+            _state = TunnelState.reconnecting;
+            _phase = TunnelPhase.findingHealthyServer;
+            _pausedByNetworkLoss = true;
+            _notify();
+            return;
+          }
 
           final primaryNode = ordered.first;
           final siblingHosts = ordered.map((c) => c.hostname).toList(growable: false);
@@ -755,9 +931,12 @@ class TunnelController {
               preferReload: switching && _coreRunning,
             );
             if (gen != _opGen || _manualDisconnect) return;
+            _connectedNode = primaryNode;
             _activeHost = primaryNode.hostname;
             _activePort = port;
             _workingPort = port;
+            _activeOpIsAutoSwitch = false;
+            _pausedByNetworkLoss = false;
             _state = TunnelState.connected;
             _phase = TunnelPhase.idle;
             _error = null;
@@ -879,6 +1058,7 @@ class TunnelController {
       'port=$port pool=${siblingHostnames.length}',
     );
     _intentionalStop = true;
+    _switchCommittedToEngine = true;
     try {
       if (preferReload) {
         await _engine.reload(configJson, probeConfigJson: probeConfigJson);
@@ -887,6 +1067,7 @@ class TunnelController {
       }
       _coreRunning = true;
     } finally {
+      _switchCommittedToEngine = false;
       _intentionalStop = false;
     }
     if (gen != _opGen || _manualDisconnect) {
@@ -977,6 +1158,11 @@ class TunnelController {
     if (!snapshot.canCancel) return;
     _manualDisconnect = true;
     _cancelHealthTimers();
+    _autoSwitchInFlight = false;
+    _activeOpIsAutoSwitch = false;
+    _pausedByNetworkLoss = false;
+    _switchCommittedToEngine = false;
+    _connectedNode = null;
     _opGen++;
     _isCancelling = true;
     _phase = TunnelPhase.cancelling;
@@ -1000,6 +1186,11 @@ class TunnelController {
     }
     _manualDisconnect = true;
     _cancelHealthTimers();
+    _autoSwitchInFlight = false;
+    _activeOpIsAutoSwitch = false;
+    _pausedByNetworkLoss = false;
+    _switchCommittedToEngine = false;
+    _connectedNode = null;
     _opGen++;
     _state = TunnelState.disconnecting;
     _phase = TunnelPhase.cancelling;
@@ -1021,6 +1212,11 @@ class TunnelController {
   Future<void> reset() async {
     _manualDisconnect = true;
     _cancelHealthTimers();
+    _autoSwitchInFlight = false;
+    _activeOpIsAutoSwitch = false;
+    _pausedByNetworkLoss = false;
+    _switchCommittedToEngine = false;
+    _connectedNode = null;
     _switchTimestamps.clear();
     _dcCooldowns.clear();
     _opGen++;
@@ -1057,6 +1253,11 @@ class TunnelController {
 
   void _fail(AppError error) {
     _cancelHealthTimers();
+    _autoSwitchInFlight = false;
+    _activeOpIsAutoSwitch = false;
+    _pausedByNetworkLoss = false;
+    _switchCommittedToEngine = false;
+    _connectedNode = null;
     _logger?.error('tunnel failed: ${error.code.name}');
     _isCancelling = false;
     _phase = TunnelPhase.idle;

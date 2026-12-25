@@ -108,81 +108,141 @@ class _WindowChromeBarState extends State<WindowChromeBar> with WindowListener {
     final c = context.colors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
+    final leadingGroup = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const NexBrandMark(size: 24),
+        const SizedBox(width: 7),
+        Text(
+          l.appTitle,
+          style: TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.25,
+            color: c.text,
+          ),
+        ),
+      ],
+    );
+
+    final trailingGroup = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _ChromeIconButton(
+          tooltip: l.toggleTheme,
+          icon: isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+          size: 28,
+          iconSize: 15,
+          onPressed: widget.onThemeTap,
+        ),
+        if (_isWindows) ...[
+          const SizedBox(width: 2),
+          // Keep OS caption buttons in standard left-to-right physical order.
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _CaptionButton(
+                  tooltip: l.winMinimize,
+                  icon: Icons.remove,
+                  onPressed: () {
+                    windowManager.minimize();
+                  },
+                ),
+                _CaptionButton(
+                  tooltip: _maximized ? l.winRestore : l.winMaximize,
+                  icon: _maximized ? Icons.filter_none : Icons.crop_square,
+                  iconSize: _maximized ? 11.5 : 13,
+                  onPressed: _toggleMaximize,
+                ),
+                _CaptionButton(
+                  tooltip: l.winClose,
+                  icon: Icons.close,
+                  isClose: true,
+                  onPressed: () {
+                    windowManager.close();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+
     Widget bar = Container(
       height: 44,
       decoration: BoxDecoration(
         color: c.shellBg,
         border: widget.showDivider ? Border(bottom: BorderSide(color: c.border)) : null,
       ),
-      padding: EdgeInsetsDirectional.only(
-        start: 12,
-        end: _isWindows ? 0 : 8,
-      ),
-      child: Row(
-        children: [
-          const NexBrandMark(size: 24),
-          const SizedBox(width: 7),
-          Text(
-            l.appTitle,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.25,
-              color: c.text,
-            ),
-          ),
-          if (widget.trailingPill != null) ...[
-            const SizedBox(width: 8),
-            Expanded(
-              child: Align(
-                alignment: AlignmentDirectional.center,
-                child: widget.trailingPill!,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final paddedLeading = Padding(
+            padding: const EdgeInsetsDirectional.only(start: 12),
+            child: leadingGroup,
+          );
+          final paddedTrailing = Padding(
+            padding: EdgeInsetsDirectional.only(end: _isWindows ? 0 : 8),
+            child: trailingGroup,
+          );
+          final pill = widget.trailingPill;
+          if (pill == null) {
+            return Row(
+              children: [
+                paddedLeading,
+                const Spacer(),
+                paddedTrailing,
+              ],
+            );
+          }
+
+          // Reserve symmetric horizontal clearance across the FULL bar width
+          // (padding lives on leading/trailing groups so Center() lands at the
+          // exact geometric center of the screen/window, zero offset drift).
+          final minSideReserve = _isWindows ? 136.0 : 100.0;
+          final canTrueCenter = constraints.maxWidth >= (minSideReserve * 2 + 84);
+          if (canTrueCenter) {
+            return Stack(
+              alignment: Alignment.center,
+              children: [
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: paddedLeading,
+                ),
+                Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: constraints.maxWidth - (minSideReserve * 2) - 8,
+                    ),
+                    child: pill,
+                  ),
+                ),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: paddedTrailing,
+                ),
+              ],
+            );
+          }
+
+          // Narrow fallback (e.g. minimum-width desktop window) avoids overlap.
+          return Row(
+            children: [
+              paddedLeading,
+              const SizedBox(width: 8),
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.center,
+                  child: pill,
+                ),
               ),
-            ),
-          ] else
-            const Spacer(),
-          const SizedBox(width: 4),
-          _ChromeIconButton(
-            tooltip: l.toggleTheme,
-            icon: isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-            size: 28,
-            iconSize: 15,
-            onPressed: widget.onThemeTap,
-          ),
-          if (_isWindows) ...[
-            const SizedBox(width: 2),
-            // Keep OS caption buttons in standard left-to-right physical order.
-            Directionality(
-              textDirection: TextDirection.ltr,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _CaptionButton(
-                    tooltip: l.winMinimize,
-                    icon: Icons.remove,
-                    onPressed: () {
-                      windowManager.minimize();
-                    },
-                  ),
-                  _CaptionButton(
-                    tooltip: _maximized ? l.winRestore : l.winMaximize,
-                    icon: _maximized ? Icons.filter_none : Icons.crop_square,
-                    iconSize: _maximized ? 11.5 : 13,
-                    onPressed: _toggleMaximize,
-                  ),
-                  _CaptionButton(
-                    tooltip: l.winClose,
-                    icon: Icons.close,
-                    isClose: true,
-                    onPressed: () {
-                      windowManager.close();
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
+              const SizedBox(width: 4),
+              paddedTrailing,
+            ],
+          );
+        },
       ),
     );
 

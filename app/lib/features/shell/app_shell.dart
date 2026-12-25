@@ -127,6 +127,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
                 WindowChromeBar(
                   state: state,
                   trailingPill: _StatusChip(
+                    key: const Key('headerStatusPill'),
                     state: state,
                     label: tunnel.isCancelling ? l.stateCancelling : _stateLabel(l, state),
                     onTap: () => setState(() => _tab = 0),
@@ -194,6 +195,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
 
 class _StatusChip extends StatelessWidget {
   const _StatusChip({
+    super.key,
     required this.state,
     required this.label,
     required this.onTap,

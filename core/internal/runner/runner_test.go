@@ -386,6 +386,29 @@ func TestResolveProxyHostsPreservesTLSServerNameAndUsesCache(t *testing.T) {
 	}
 }
 
+func TestStartWithInvalidConfigPreservesRunningInstance(t *testing.T) {
+	cfg := testConfigJSON("127.0.0.1", 443, "user", "pass", false, false)
+	r := NewRunner()
+	if err := r.Start(cfg); err != nil {
+		t.Fatalf("initial start failed: %v", err)
+	}
+	defer r.Stop()
+
+	if err := r.Start(`{"outbounds": [`); err == nil {
+		t.Fatal("expected malformed config to fail")
+	}
+	if !r.Running() {
+		t.Fatal("expected running instance to stay active when new config fails to parse")
+	}
+
+	if err := r.Start(`{"outbounds": [{"type": "unknown-protocol", "tag": "x"}]}`); err == nil {
+		t.Fatal("expected invalid config to fail")
+	}
+	if !r.Running() {
+		t.Fatal("expected running instance to stay active when box.New fails")
+	}
+}
+
 func contains(s, sub string) bool {
 	return len(sub) > 0 && len(s) >= len(sub) && indexOf(s, sub) >= 0
 }

@@ -578,10 +578,39 @@ class AppLocalizationsFa extends AppLocalizations {
   String get measureLatency => 'پینگ';
 
   @override
+  String get refreshServers => 'تازه‌سازی';
+
+  @override
+  String get updatingServers => 'در حال بروزرسانی...';
+
+  @override
   String get stopMeasuring => 'توقف';
 
   @override
   String get latencyUnreachable => 'غیرقابل‌دسترس';
+
+  @override
+  String get bestLocationMeasuring => 'در حال یافتن سریع‌ترین موقعیت...';
+
+  @override
+  String get bestLocationUnreachable =>
+      'سرور در دسترس پیدا نشد — برای تلاش دوباره لمس کنید.';
+
+  @override
+  String get bestLocationAutoTag => 'خودکار';
+
+  @override
+  String get activeTag => 'فعال';
+
+  @override
+  String locationsCount(int count) {
+    return '$count موقعیت';
+  }
+
+  @override
+  String citiesCount(int count) {
+    return '$count شهر';
+  }
 
   @override
   String get probeKeptActive => 'بررسی منقضی شد — تونل فعال ماند.';

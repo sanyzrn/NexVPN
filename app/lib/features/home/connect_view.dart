@@ -36,10 +36,10 @@ class ConnectView extends ConsumerStatefulWidget {
 
 class _ConnectViewState extends ConsumerState<ConnectView> {
   bool _probing = false;
-  bool _actionPending = false;
+  int _connectOpId = 0;
+  int? _activeConnectOpId;
 
   Future<void> _onPrimaryAction() async {
-    if (_actionPending) return;
     final l = AppLocalizations.of(context);
     final messenger = ScaffoldMessenger.of(context);
     final tunnel = ref.read(tunnelProvider);
@@ -48,15 +48,20 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     if (tunnel.isCancelling || tunnel.state == TunnelState.disconnecting) {
       return;
     }
+    // Cancel MUST bypass the in-flight connect lock so users can abort a
+    // manual connect, switch, or reconnect attempt immediately.
+    if (tunnel.canCancel) {
+      _activeConnectOpId = null;
+      await notifier.cancel();
+      return;
+    }
+    if (_activeConnectOpId != null) return;
 
-    _actionPending = true;
+    final opId = ++_connectOpId;
+    _activeConnectOpId = opId;
     try {
       if (tunnel.state == TunnelState.connected) {
         await notifier.disconnect();
-        return;
-      }
-      if (tunnel.canCancel) {
-        await notifier.cancel();
         return;
       }
 
@@ -80,7 +85,9 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
         messenger.showSnackBar(SnackBar(content: Text(l.errorServerUnavailable)));
       }
     } finally {
-      _actionPending = false;
+      if (_activeConnectOpId == opId) {
+        _activeConnectOpId = null;
+      }
     }
   }
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nexvpn/core/config/singbox_config_builder.dart';
 import 'package:nexvpn/core/domain/app_error.dart';
@@ -481,6 +483,210 @@ void main() {
     expect(controller.snapshot.isCancelling, isFalse);
     await controller.runHealthCheckForTest();
     expect(controller.state, TunnelState.disconnected);
+    controller.dispose();
+  });
+
+  test('network lost and restored during Auto-switch resumes cleanly instead of sticking in reconnecting', () async {
+    final finderStarted = Completer<void>();
+    final finderGate = Completer<List<ServerCandidate>>();
+    var finderCalls = 0;
+
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      okProbe, // initial connect
+      timeoutProbe, // first health check
+      timeoutProbe, // secondary confirmation
+      okProbe, // replacement connect after network recovery
+    ]);
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: store,
+      initialAutoSwitchEnabled: true,
+      initialAutoSwitchIntervalSeconds: 5,
+      confirmDelay: Duration.zero,
+      autoSwitchCooldownOverride: Duration.zero,
+      findReplacementCandidates: ({
+        required session,
+        required excludeDcId,
+        required cooldowns,
+        required ports,
+        required excludeTunIp,
+      }) async {
+        finderCalls++;
+        if (finderCalls == 1) {
+          finderStarted.complete();
+          return finderGate.future;
+        }
+        return <ServerCandidate>[
+          (node: makeNode(dcId: 2, host: 'dc2.example.com'), siblings: const <ServerNode>[]),
+        ];
+      },
+    );
+
+    await controller.connect(session: testSession, node: makeNode(dcId: 1, host: 'dc1.example.com'));
+    final hcFuture = controller.runHealthCheckForTest();
+    await finderStarted.future;
+    expect(controller.state, TunnelState.reconnecting);
+
+    // Drop network while replacement lookup is in flight.
+    engine.emitEvent(const EngineEvent(kind: 'network_changed', message: 'lost'));
+    finderGate.complete(const <ServerCandidate>[]);
+    await hcFuture;
+    expect(controller.state, TunnelState.reconnecting);
+
+    // Network comes back -> Auto-switch resumes automatically and reconnects.
+    engine.emitEvent(const EngineEvent(kind: 'network_changed', message: 'available'));
+    for (var i = 0; i < 20 && controller.state != TunnelState.connected; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(finderCalls, greaterThanOrEqualTo(2));
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'dc2.example.com');
+    controller.dispose();
+  });
+
+  test('network lost, Auto-switch turned off, then network restored exits reconnecting cleanly', () async {
+    final finderStarted = Completer<void>();
+    final finderGate = Completer<List<ServerCandidate>>();
+
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      okProbe,
+      timeoutProbe,
+      timeoutProbe,
+    ]);
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: store,
+      initialAutoSwitchEnabled: true,
+      initialAutoSwitchIntervalSeconds: 5,
+      confirmDelay: Duration.zero,
+      autoSwitchCooldownOverride: Duration.zero,
+      findReplacementCandidates: ({
+        required session,
+        required excludeDcId,
+        required cooldowns,
+        required ports,
+        required excludeTunIp,
+      }) {
+        finderStarted.complete();
+        return finderGate.future;
+      },
+    );
+
+    await controller.connect(session: testSession, node: makeNode(dcId: 1, host: 'dc1.example.com'));
+    final hcFuture = controller.runHealthCheckForTest();
+    await finderStarted.future;
+    expect(controller.state, TunnelState.reconnecting);
+
+    engine.emitEvent(const EngineEvent(kind: 'network_changed', message: 'lost'));
+    await Future<void>.delayed(Duration.zero);
+    controller.updateAutoSwitch(enabled: false, intervalSeconds: 15);
+    finderGate.complete(const <ServerCandidate>[]);
+    await hcFuture;
+
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'dc1.example.com');
+    expect(controller.node?.dcId, 1);
+
+    // Restoring network afterwards keeps the tunnel connected (no stuck reconnecting).
+    engine.emitEvent(const EngineEvent(kind: 'network_changed', message: 'available'));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'dc1.example.com');
+    controller.dispose();
+  });
+
+  test('turning Auto-switch off mid-health-check aborts pending switch', () async {
+    var finderCalls = 0;
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      okProbe,
+      timeoutProbe,
+      timeoutProbe,
+    ]);
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: store,
+      initialAutoSwitchEnabled: true,
+      initialAutoSwitchIntervalSeconds: 5,
+      confirmDelay: const Duration(milliseconds: 60),
+      autoSwitchCooldownOverride: Duration.zero,
+      findReplacementCandidates: ({
+        required session,
+        required excludeDcId,
+        required cooldowns,
+        required ports,
+        required excludeTunIp,
+      }) async {
+        finderCalls++;
+        return <ServerCandidate>[
+          (node: makeNode(dcId: 2, host: 'dc2.example.com'), siblings: const <ServerNode>[]),
+        ];
+      },
+    );
+
+    await controller.connect(session: testSession, node: makeNode(dcId: 1, host: 'dc1.example.com'));
+    final hcFuture = controller.runHealthCheckForTest();
+    // Wait until the first probe failed and confirmation delay is in progress.
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+    controller.updateAutoSwitch(enabled: false, intervalSeconds: 15);
+    await hcFuture;
+
+    expect(finderCalls, 0);
+    expect(engine.reloadedConfigs, isEmpty);
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'dc1.example.com');
+    controller.dispose();
+  });
+
+  test('turning Auto-switch off while finding replacements aborts immediately and keeps original node', () async {
+    final finderStarted = Completer<void>();
+    final finderGate = Completer<List<ServerCandidate>>();
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      okProbe,
+      timeoutProbe,
+      timeoutProbe,
+    ]);
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: store,
+      initialAutoSwitchEnabled: true,
+      initialAutoSwitchIntervalSeconds: 5,
+      confirmDelay: Duration.zero,
+      autoSwitchCooldownOverride: Duration.zero,
+      findReplacementCandidates: ({
+        required session,
+        required excludeDcId,
+        required cooldowns,
+        required ports,
+        required excludeTunIp,
+      }) {
+        finderStarted.complete();
+        return finderGate.future;
+      },
+    );
+
+    await controller.connect(session: testSession, node: makeNode(dcId: 1, host: 'dc1.example.com'));
+    final hcFuture = controller.runHealthCheckForTest();
+    await finderStarted.future;
+    expect(controller.state, TunnelState.reconnecting);
+
+    controller.updateAutoSwitch(enabled: false, intervalSeconds: 15);
+    expect(controller.state, TunnelState.connected);
+    expect(controller.node?.dcId, 1);
+
+    // Late finder result MUST NOT trigger a switch.
+    finderGate.complete(<ServerCandidate>[
+      (node: makeNode(dcId: 2, host: 'dc2.example.com'), siblings: const <ServerNode>[]),
+    ]);
+    await hcFuture;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(engine.reloadedConfigs, isEmpty);
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'dc1.example.com');
+    expect(controller.node?.dcId, 1);
     controller.dispose();
   });
 }
