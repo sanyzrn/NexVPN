@@ -1,0 +1,391 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nexvpn/core/domain/app_error.dart';
+import 'package:nexvpn/core/domain/connection_state.dart';
+import 'package:nexvpn/core/domain/server_node.dart';
+import 'package:nexvpn/core/domain/tunnel_engine.dart';
+import 'package:nexvpn/core/domain/vpn_provider.dart';
+import 'package:nexvpn/core/storage/secure_credential_store.dart';
+import 'package:nexvpn/engine/latency_service.dart';
+import 'package:nexvpn/engine/tunnel_controller.dart';
+import 'package:nexvpn/state/auth_controller.dart';
+import 'package:nexvpn/state/providers.dart';
+import 'package:nexvpn/state/server_cache.dart';
+import 'package:nexvpn/state/settings_controller.dart';
+import 'package:nexvpn/state/tunnel_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../support/fakes.dart';
+
+ServerNode node({
+  int dcId = 1,
+  String host = 'de1.example.com',
+  bool isPro = false,
+  bool locked = false,
+}) =>
+    ServerNode(
+      dcId: dcId,
+      city: 'Frankfurt',
+      nick: 'fra',
+      countryCode: 'DE',
+      countryName: 'Germany',
+      hostname: host,
+      weight: 5,
+      health: 2,
+      isPro: isPro,
+      locked: locked,
+    );
+
+class _ConfigurableProvider extends FakeVpnProvider {
+  _ConfigurableProvider({
+    super.session,
+    super.nodes,
+  });
+
+  AppError? restoreError;
+  AppError? refreshError;
+  AppError? serversError;
+  AppError? credentialsError;
+  bool returnEmptyServers = false;
+
+  @override
+  Future<AuthSession?> restoreSession() async {
+    if (restoreError != null) throw restoreError!;
+    return session;
+  }
+
+  @override
+  Future<AuthSession> refreshSession(AuthSession session) async {
+    if (refreshError != null) throw refreshError!;
+    return this.session;
+  }
+
+  @override
+  Future<List<ServerNode>> fetchServers(AuthSession session) async {
+    if (serversError != null) throw serversError!;
+    if (returnEmptyServers) return const <ServerNode>[];
+    return nodes;
+  }
+
+  @override
+  Future<ProxyCredentials> fetchProxyCredentials(AuthSession session) async {
+    credentialFetches++;
+    if (credentialsError != null) throw credentialsError!;
+    return credentials;
+  }
+}
+
+class _CountingLatencyProber implements HostLatencyProber {
+  _CountingLatencyProber(this.responder);
+  final HostLatencyEntry Function(String host) responder;
+  final List<List<String>> calls = <List<String>>[];
+
+  @override
+  Future<List<HostLatencyEntry>> probeHosts({
+    required List<String> hosts,
+    required ProxyCredentials credentials,
+    String targetHost = 'cp.cloudflare.com',
+    int port = 443,
+    int timeoutMs = 3500,
+    int concurrency = 6,
+    void Function(HostLatencyEntry entry)? onResult,
+    bool Function()? isCancelled,
+  }) async {
+    calls.add(List<String>.from(hosts));
+    final out = <HostLatencyEntry>[];
+    for (final h in hosts) {
+      final e = responder(h);
+      out.add(e);
+      onResult?.call(e);
+    }
+    return out;
+  }
+}
+
+Future<ProviderContainer> makeContainer({
+  required SharedPreferences prefs,
+  required VpnProvider provider,
+  required CredentialStore store,
+  FakeTunnelEngine? engine,
+  HostLatencyProber? latencyProber,
+}) async {
+  return ProviderContainer(
+    overrides: [
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      vpnProviderProvider.overrideWithValue(provider),
+      credentialStoreProvider.overrideWithValue(store),
+      tunnelEngineProvider.overrideWithValue(engine ?? FakeTunnelEngine()),
+      if (latencyProber != null) latencyProberProvider.overrideWithValue(latencyProber),
+    ],
+  );
+}
+
+void main() {
+  test('offline startup keeps valid cached session, proxy creds, and cached servers', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = InMemoryCredentialStore();
+    await store.writeCachedSession(testSession);
+    await store.writeProxyCredentials(testCredentials);
+    final cache = ServerCatalogCache(prefs);
+    await cache.writeServers(testSession, <ServerNode>[node(host: 'de1.example.com')]);
+
+    final provider = _ConfigurableProvider(
+      session: testSession,
+      nodes: <ServerNode>[node(host: 'de2.example.com')],
+    )..restoreError = const AppError(AppErrorCode.network);
+
+    final container = await makeContainer(prefs: prefs, provider: provider, store: store);
+    addTearDown(container.dispose);
+
+    // Trigger auth restore and wait for microtasks.
+    container.read(authProvider);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final auth = container.read(authProvider);
+    expect(auth.session, isNotNull);
+    expect(auth.session?.username, testSession.username);
+    expect(auth.sessionStale, isTrue);
+    expect(auth.restoreFailed, isTrue);
+    expect(await store.readSessionAuthHash(), testSession.sessionAuthHash);
+    expect(await store.readProxyCredentials(), isNotNull);
+
+    // Server cache remains intact and usable while offline.
+    final servers = container.read(serversStateProvider);
+    expect(servers.nodes.map((n) => n.hostname).toList(), <String>['de1.example.com']);
+
+    // Simulate connectivity returning: automatic/manual recovery refreshes both.
+    provider.restoreError = null;
+    provider.refreshError = null;
+    await container.read(authProvider.notifier).refreshIfStale(force: true);
+    await container.read(serversStateProvider.notifier).refresh();
+
+    final recoveredAuth = container.read(authProvider);
+    expect(recoveredAuth.sessionStale, isFalse);
+    expect(recoveredAuth.restoreFailed, isFalse);
+    expect(
+      container.read(serversStateProvider).nodes.map((n) => n.hostname).toList(),
+      <String>['de2.example.com'],
+    );
+  });
+
+  test('failed manual server refresh and empty API response preserve last-known-good cache', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = InMemoryCredentialStore();
+    await store.writeCachedSession(testSession);
+    final cache = ServerCatalogCache(prefs);
+    await cache.writeServers(testSession, <ServerNode>[node(host: 'saved.example.com')]);
+
+    final provider = _ConfigurableProvider(
+      session: testSession,
+      nodes: <ServerNode>[node(host: 'new.example.com')],
+    );
+    final container = await makeContainer(prefs: prefs, provider: provider, store: store);
+    addTearDown(container.dispose);
+
+    container.read(authProvider);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(container.read(serversStateProvider).nodes.single.hostname, 'saved.example.com');
+
+    // TLS error on refresh must NOT clear cached servers.
+    provider.serversError = const AppError(AppErrorCode.tlsError);
+    await container.read(serversStateProvider.notifier).refresh();
+    var state = container.read(serversStateProvider);
+    expect(state.nodes.single.hostname, 'saved.example.com');
+    expect(state.isStale, isTrue);
+    expect(state.error?.code, AppErrorCode.tlsError);
+    expect(cache.readServers(testSession, allowStale: true)?.single.hostname, 'saved.example.com');
+
+    // Timeout on refresh must NOT clear cached servers.
+    provider.serversError = const AppError(AppErrorCode.timeout);
+    await container.read(serversStateProvider.notifier).refresh();
+    state = container.read(serversStateProvider);
+    expect(state.nodes.single.hostname, 'saved.example.com');
+    expect(state.error?.code, AppErrorCode.timeout);
+
+    // Empty server list response must NOT wipe cached servers.
+    provider.serversError = null;
+    provider.returnEmptyServers = true;
+    await container.read(serversStateProvider.notifier).refresh();
+    state = container.read(serversStateProvider);
+    expect(state.nodes.single.hostname, 'saved.example.com');
+    expect(state.isStale, isTrue);
+  });
+
+  test('server cache is strictly account-specific and enforces entitlements on read', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final cache = ServerCatalogCache(prefs);
+
+    const freeA = testSession;
+    const freeB = AuthSession(
+      username: 'other_user',
+      sessionAuthHash: 'hash-b',
+      isPremium: false,
+      status: 1,
+      trafficUsed: 0,
+      trafficMax: 1000,
+      locHash: 'ab12',
+      alc: <String>['us'],
+    );
+    await cache.writeServers(freeA, <ServerNode>[
+      node(host: 'pro.example.com', isPro: true, locked: false),
+      node(host: 'free.example.com', isPro: false, locked: false),
+    ]);
+
+    // Account B must not receive Account A's cached list even with identical tier/locHash/alc.
+    expect(cache.readServers(freeB, allowStale: true), isNull);
+
+    // Free account A must see Pro node enforced as locked even if stored JSON had locked=false.
+    final readA = cache.readServers(freeA, allowStale: true)!;
+    expect(readA.firstWhere((n) => n.hostname == 'pro.example.com').locked, isTrue);
+    expect(readA.firstWhere((n) => n.hostname == 'free.example.com').locked, isFalse);
+  });
+
+  test('genuine session expiration and revocation clear session and account cache', () async {
+    for (final fatalCode in <AppErrorCode>[AppErrorCode.sessionExpired, AppErrorCode.sessionInvalid]) {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final prefs = await SharedPreferences.getInstance();
+      final store = InMemoryCredentialStore();
+      await store.writeCachedSession(testSession);
+      await store.writeProxyCredentials(testCredentials);
+      final cache = ServerCatalogCache(prefs);
+      await cache.writeServers(testSession, <ServerNode>[node(host: 'saved.example.com')]);
+
+      final provider = _ConfigurableProvider(session: testSession)..restoreError = AppError(fatalCode);
+      final container = await makeContainer(prefs: prefs, provider: provider, store: store);
+      addTearDown(container.dispose);
+
+      container.read(authProvider);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(container.read(authProvider).session, isNull);
+      expect(container.read(authProvider).error?.code, fatalCode);
+      expect(await store.readSessionAuthHash(), isNull);
+      expect(await store.readCachedSession(), isNull);
+      expect(await store.readProxyCredentials(), isNull);
+      expect(cache.readServers(testSession, allowStale: true), isNull);
+    }
+  });
+
+  test('explicit sign-out stops tunnel and clears credentials and server cache', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = InMemoryCredentialStore();
+    await store.writeCachedSession(testSession);
+    await store.writeProxyCredentials(testCredentials);
+    final cache = ServerCatalogCache(prefs);
+    await cache.writeServers(testSession, <ServerNode>[node(host: 'saved.example.com')]);
+
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      ProbeResult(ok: true, status: ProbeStatus.ok, rttMs: 30, target: 'cp.cloudflare.com:443'),
+    ]);
+    final provider = _ConfigurableProvider(session: testSession);
+    final container = await makeContainer(prefs: prefs, provider: provider, store: store, engine: engine);
+    addTearDown(container.dispose);
+
+    container.read(authProvider);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await container.read(tunnelProvider.notifier).connect(node(host: 'saved.example.com'));
+    expect(container.read(tunnelProvider).state, TunnelState.connected);
+
+    await container.read(authProvider.notifier).signOut();
+    expect(container.read(authProvider).session, isNull);
+    expect(container.read(tunnelProvider).state, TunnelState.disconnected);
+    expect(await store.readSessionAuthHash(), isNull);
+    expect(await store.readProxyCredentials(), isNull);
+    expect(cache.readServers(testSession, allowStale: true), isNull);
+    expect(provider.logouts, 1);
+  });
+
+  test('network_changed event preserves connected tunnel and 407 fatal refresh notifies auth', () async {
+    final store = InMemoryCredentialStore();
+    await store.writeProxyCredentials(testCredentials);
+    final provider = _ConfigurableProvider(session: testSession);
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      ProbeResult(ok: true, status: ProbeStatus.ok, rttMs: 40, target: 'cp.cloudflare.com:443'),
+    ]);
+    String? networkReason;
+    AppError? fatal;
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: store,
+      extraRemoteDomains: () => const <String>['api.ws-dynamic.org'],
+      onNetworkChanged: (r) => networkReason = r,
+      onSessionFatal: (e) => fatal = e,
+    );
+    addTearDown(controller.dispose);
+
+    await controller.connect(session: testSession, node: node(host: 'a.example.com'));
+    expect(controller.state, TunnelState.connected);
+    expect(engine.startedConfigs.single, contains('api.ws-dynamic.org'));
+
+    engine.emitEvent(const EngineEvent(kind: 'network_changed', message: 'switched'));
+    await Future<void>.delayed(Duration.zero);
+    expect(networkReason, 'switched');
+    expect(controller.state, TunnelState.connected);
+
+    // Simulate credential renewal encountering revoked session (701).
+    provider.credentialsError = const AppError(AppErrorCode.sessionInvalid);
+    engine.probeResults = const <ProbeResult>[
+      ProbeResult(ok: false, status: ProbeStatus.proxyAuthRequired, error: '407'),
+    ];
+    await controller.connect(session: testSession, node: node(host: 'b.example.com'));
+    expect(fatal?.code, AppErrorCode.sessionInvalid);
+    expect(controller.state, TunnelState.error);
+  });
+
+  test('controller probes only unfresh hosts inside top-6 pool and skips dead DC for fallback', () async {
+    final now = DateTime.now();
+    final store = InMemoryCredentialStore();
+    await store.writeProxyCredentials(testCredentials);
+    final provider = _ConfigurableProvider(session: testSession);
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      ProbeResult(ok: true, status: ProbeStatus.ok, rttMs: 55, target: 'cp.cloudflare.com:443'),
+    ]);
+    final prober = _CountingLatencyProber((host) {
+      if (host.startsWith('dead-')) {
+        return HostLatencyEntry(host: host, state: HostLatencyState.unreachable, measuredAt: now);
+      }
+      return HostLatencyEntry(host: host, state: HostLatencyState.reachable, rttMs: 55, measuredAt: now);
+    });
+    final cachedLatency = <String, HostLatencyEntry>{
+      for (var i = 1; i <= 6; i++)
+        'dead-$i.example.com': HostLatencyEntry(
+          host: 'dead-$i.example.com',
+          state: HostLatencyState.unreachable,
+          measuredAt: now,
+        ),
+    };
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: store,
+      latencyProber: prober,
+      latencySnapshot: () => cachedLatency,
+    );
+    addTearDown(controller.dispose);
+
+    final primaryPool = <ServerNode>[
+      for (var i = 1; i <= 8; i++) node(dcId: 1, host: 'dead-$i.example.com'),
+    ];
+    final fallback = node(dcId: 2, host: 'ok.example.com');
+    await controller.connect(
+      session: testSession,
+      node: primaryPool.first,
+      siblings: primaryPool,
+      fallbackCandidates: <({ServerNode node, List<ServerNode> siblings})>[
+        (node: fallback, siblings: <ServerNode>[fallback]),
+      ],
+    );
+
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'ok.example.com');
+    // Dead pool (top 6 already fresh+unreachable) was skipped without probing or starting TUN.
+    expect(engine.startedConfigs.length, 1);
+    expect(engine.startedConfigs.single, contains('ok.example.com'));
+    expect(prober.calls.single, <String>['ok.example.com']);
+  });
+}

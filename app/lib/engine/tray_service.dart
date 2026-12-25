@@ -145,7 +145,7 @@ class _WindowsTrayHostState extends ConsumerState<WindowsTrayHost>
     }
     final node = snap.node;
     if (node != null) {
-      final servers = ref.read(serversProvider).asData?.value ?? const [];
+      final servers = ref.read(serversStateProvider).nodes;
       final siblings = servers.where((s) => s.dcId == node.dcId).toList(growable: false);
       await notifier.connect(node, siblings: siblings);
     } else {

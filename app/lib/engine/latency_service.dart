@@ -23,6 +23,13 @@ class HostLatencyEntry {
     required this.state,
     this.rttMs,
     this.establishMs,
+    this.dnsMs,
+    this.tcpMs,
+    this.proxyTlsMs,
+    this.proxyAuthMs,
+    this.targetTlsMs,
+    this.httpMs,
+    this.warmRttMs,
     this.totalMs,
     this.rttIsWarm = false,
     this.status,
@@ -34,6 +41,13 @@ class HostLatencyEntry {
   final HostLatencyState state;
   final int? rttMs;
   final int? establishMs;
+  final int? dnsMs;
+  final int? tcpMs;
+  final int? proxyTlsMs;
+  final int? proxyAuthMs;
+  final int? targetTlsMs;
+  final int? httpMs;
+  final int? warmRttMs;
   final int? totalMs;
   final bool rttIsWarm;
   final ProbeStatus? status;
@@ -47,6 +61,25 @@ class HostLatencyEntry {
     }
     return (now ?? DateTime.now()).difference(ts) <= ttl;
   }
+
+  HostLatencyEntry markStale() => HostLatencyEntry(
+        host: host,
+        state: state,
+        rttMs: rttMs,
+        establishMs: establishMs,
+        dnsMs: dnsMs,
+        tcpMs: tcpMs,
+        proxyTlsMs: proxyTlsMs,
+        proxyAuthMs: proxyAuthMs,
+        targetTlsMs: targetTlsMs,
+        httpMs: httpMs,
+        warmRttMs: warmRttMs,
+        totalMs: totalMs,
+        rttIsWarm: rttIsWarm,
+        status: status,
+        error: error,
+        measuredAt: null,
+      );
 
   factory HostLatencyEntry.fromJson(Map<String, dynamic> json, {DateTime? now}) {
     final ok = json['ok'] == true;
@@ -68,6 +101,13 @@ class HostLatencyEntry {
       state: state,
       rttMs: ok ? (json['rtt_ms'] as num?)?.toInt() : null,
       establishMs: (json['establish_ms'] as num?)?.toInt(),
+      dnsMs: (json['dns_ms'] as num?)?.toInt(),
+      tcpMs: (json['tcp_ms'] as num?)?.toInt(),
+      proxyTlsMs: (json['proxy_tls_ms'] as num?)?.toInt(),
+      proxyAuthMs: (json['proxy_auth_ms'] as num?)?.toInt(),
+      targetTlsMs: (json['target_tls_ms'] as num?)?.toInt(),
+      httpMs: (json['http_ms'] as num?)?.toInt(),
+      warmRttMs: (json['warm_rtt_ms'] as num?)?.toInt(),
       totalMs: (json['total_ms'] as num?)?.toInt(),
       rttIsWarm: json['rtt_is_warm'] == true,
       status: status,

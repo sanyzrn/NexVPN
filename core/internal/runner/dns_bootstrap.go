@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
 
 // defaultDNSCacheTTL controls how long a resolved real IPv4 stays fresh in
 // memory before re-querying OS DNS. Even after expiry, the last known real IP
-// remains usable as a fallback if DNS fails or returns a fake-IP address.
+// remains usable as a fallback if DNS fails or returns a fake/sinkhole IP.
 const defaultDNSCacheTTL = 5 * time.Minute
 
 type cachedIPEntry struct {
@@ -23,26 +26,82 @@ var (
 	knownIPsMu sync.RWMutex
 	knownIPs   = make(map[string]cachedIPEntry)
 
-	// nowFunc and lookupIPv4 are overridable in unit tests.
+	// nowFunc, lookupIPv4, and lookupDoHIPv4 are overridable in unit tests.
 	nowFunc    = time.Now
 	lookupIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return (&net.Resolver{}).LookupNetIP(ctx, "ip4", host)
 	}
+	// lookupDoHIPv4 falls back to public DNS-over-HTTPS (strict TLS) only when
+	// OS DNS fails or returns only sinkhole/private/fake-IP addresses.
+	lookupDoHIPv4 = defaultDoHLookupIPv4
+	dohClient     = &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 )
 
-// RememberProxyIP stores a real IPv4 for a proxy hostname in memory with a TTL.
+var (
+	// fakeIPRange is used by sing-box FakeIP / VPN fake-IP pools.
+	fakeIPRange = netip.MustParsePrefix("198.18.0.0/15")
+	// cgnatRange is RFC 6598 shared address space (never a public proxy IP).
+	cgnatRange = netip.MustParsePrefix("100.64.0.0/10")
+	// thisNetworkRange is 0.0.0.0/8.
+	thisNetworkRange = netip.MustParsePrefix("0.0.0.0/8")
+
+	dohAResolvers = []string{
+		"https://cloudflare-dns.com/dns-query",
+		"https://1.1.1.1/dns-query",
+		"https://dns.google/resolve",
+		"https://8.8.8.8/resolve",
+	}
+)
+
+// isDisallowedResolvedIP rejects fake-IP, private/RFC1918 (e.g. ISP sinkhole
+// 10.10.34.36), loopback, link-local, CGNAT, multicast, and unspecified IPs
+// returned when resolving a public proxy hostname.
+func isDisallowedResolvedIP(addr netip.Addr) bool {
+	if !addr.IsValid() || !addr.Is4() {
+		return true
+	}
+	addr = addr.Unmap()
+	return fakeIPRange.Contains(addr) ||
+		cgnatRange.Contains(addr) ||
+		thisNetworkRange.Contains(addr) ||
+		addr.IsPrivate() ||
+		addr.IsLoopback() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified()
+}
+
+// RememberProxyIP stores a real public IPv4 for a proxy hostname in memory
+// with a TTL. Private, sinkhole, loopback, and fake-IP addresses are ignored.
 func RememberProxyIP(hostname, ip string) {
 	if hostname == "" || ip == "" {
 		return
 	}
 	addr, err := netip.ParseAddr(ip)
-	if err != nil || !addr.Is4() || fakeIPRange.Contains(addr) {
+	if err != nil || isDisallowedResolvedIP(addr) {
 		return
 	}
 	knownIPsMu.Lock()
 	knownIPs[hostname] = cachedIPEntry{
-		ip:        ip,
+		ip:        addr.Unmap().String(),
 		expiresAt: nowFunc().Add(defaultDNSCacheTTL),
+	}
+	knownIPsMu.Unlock()
+}
+
+// MarkProxyIPCacheStale expires TTLs after a network change so the next lookup
+// refreshes DNS on the new ISP while preserving last-known-good real IPv4s as
+// a fallback if the new network's DNS fails or poisons answers.
+func MarkProxyIPCacheStale() {
+	knownIPsMu.Lock()
+	for host, entry := range knownIPs {
+		entry.expiresAt = time.Time{}
+		knownIPs[host] = entry
 	}
 	knownIPsMu.Unlock()
 }
@@ -76,12 +135,97 @@ func ClearProxyIPCache() {
 	knownIPsMu.Unlock()
 }
 
-// fakeIPRange is used by sing-box FakeIP / VPN fake-IP pools. When multiple A
-// records exist, real addresses are preferred over fake-IP addresses.
-var fakeIPRange = netip.MustParsePrefix("198.18.0.0/15")
+type dohJSONAnswer struct {
+	Type int    `json:"type"`
+	Data string `json:"data"`
+}
+
+type dohJSONResponse struct {
+	Status int             `json:"Status"`
+	Answer []dohJSONAnswer `json:"Answer"`
+}
+
+func defaultDoHLookupIPv4(parent context.Context, host string) ([]netip.Addr, error) {
+	if parent.Err() != nil {
+		return nil, parent.Err()
+	}
+	ctx, cancel := context.WithTimeout(parent, 1800*time.Millisecond)
+	defer cancel()
+
+	type res struct {
+		ips []netip.Addr
+		err error
+	}
+	ch := make(chan res, len(dohAResolvers))
+	for _, endpoint := range dohAResolvers {
+		go func(base string) {
+			u := base + "?name=" + url.QueryEscape(host) + "&type=A"
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+			if err != nil {
+				ch <- res{err: err}
+				return
+			}
+			req.Header.Set("Accept", "application/dns-json")
+			resp, err := dohClient.Do(req)
+			if err != nil {
+				ch <- res{err: err}
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				ch <- res{err: err}
+				return
+			}
+			var decoded dohJSONResponse
+			if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+				ch <- res{err: err}
+				return
+			}
+			var ips []netip.Addr
+			for _, ans := range decoded.Answer {
+				if ans.Type != 1 {
+					continue
+				}
+				if addr, err := netip.ParseAddr(strings.TrimSpace(ans.Data)); err == nil && !isDisallowedResolvedIP(addr) {
+					ips = append(ips, addr.Unmap())
+				}
+			}
+			ch <- res{ips: ips}
+		}(endpoint)
+	}
+	for i := 0; i < len(dohAResolvers); i++ {
+		select {
+		case r := <-ch:
+			if r.err == nil && len(r.ips) > 0 {
+				return r.ips, nil
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, nil
+}
+
+func pickFirstPublicIPv4(ips []netip.Addr) (realIP netip.Addr, fallbackFake netip.Addr) {
+	for _, ip := range ips {
+		if !ip.Is4() {
+			continue
+		}
+		if !isDisallowedResolvedIP(ip) {
+			return ip.Unmap(), netip.Addr{}
+		}
+		if fakeIPRange.Contains(ip) && !fallbackFake.IsValid() {
+			fallbackFake = ip.Unmap()
+		}
+	}
+	return netip.Addr{}, fallbackFake
+}
 
 // ResolveHostIPv4 resolves one proxy hostname using the fresh in-memory TTL
-// cache first, then OS IPv4 lookup, preferring real non-fake IPv4 addresses.
+// cache first, then OS IPv4 lookup (filtering out fake-IP and private/sinkhole
+// addresses such as 10.10.34.36), then a bounded strict-TLS DoH fallback if OS
+// lookup failed or returned only disallowed addresses, and finally the last
+// known real IPv4 from cache.
 func ResolveHostIPv4(parent context.Context, host string, timeout time.Duration) string {
 	if host == "" {
 		return ""
@@ -97,29 +241,40 @@ func ResolveHostIPv4(parent context.Context, host string, timeout time.Duration)
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	ips, err := lookupIPv4(ctx, host)
+
 	var realIP, fallbackFake netip.Addr
+	osTimeout := timeout
+	if osTimeout > 1500*time.Millisecond {
+		osTimeout = 1500 * time.Millisecond
+	}
+	osCtx, osCancel := context.WithTimeout(ctx, osTimeout)
+	ips, err := lookupIPv4(osCtx, host)
+	osCancel()
 	if err == nil && len(ips) > 0 {
-		for _, ip := range ips {
-			if !ip.Is4() {
-				continue
-			}
-			if !fakeIPRange.Contains(ip) {
-				realIP = ip
-				break
-			}
-			if !fallbackFake.IsValid() {
-				fallbackFake = ip
-			}
-		}
+		realIP, fallbackFake = pickFirstPublicIPv4(ips)
 	}
 	if realIP.IsValid() {
 		ipStr := realIP.String()
 		RememberProxyIP(host, ipStr)
 		return ipStr
 	}
+
+	// OS DNS failed or returned only fake-IP / sinkhole / private addresses.
+	// Prefer a previously cached real public IPv4 before risking a slow DoH
+	// call only when time allows; actually try stale cache first so offline or
+	// DoH-blocked networks stay snappy. Wait: if OS returned a sinkhole IP and
+	// we have no cache, try strict-TLS DoH when budget remains.
 	if cached, ok := LastKnownProxyIP(host); ok {
 		return cached
+	}
+	if lookupDoHIPv4 != nil && ctx.Err() == nil {
+		if dohIPs, dErr := lookupDoHIPv4(ctx, host); dErr == nil && len(dohIPs) > 0 {
+			if dohReal, _ := pickFirstPublicIPv4(dohIPs); dohReal.IsValid() {
+				ipStr := dohReal.String()
+				RememberProxyIP(host, ipStr)
+				return ipStr
+			}
+		}
 	}
 	if fallbackFake.IsValid() {
 		return fallbackFake.String()

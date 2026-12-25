@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import 'server_node.dart';
 
 /// Adapter key/value auth session persisted after login.
@@ -11,6 +15,7 @@ class AuthSession {
     required this.trafficMax,
     required this.locHash,
     this.alc = const [],
+    this.lastVerifiedAt,
   });
 
   final String username;
@@ -32,8 +37,65 @@ class AuthSession {
   /// Allow-list of locations unlocked for this account.
   final List<String> alc;
 
+  /// Timestamp of the last successful live verification against the provider API.
+  final DateTime? lastVerifiedAt;
+
   bool get isUnlimited => trafficMax < 0;
   bool get isActive => status == 1;
+
+  /// Stable, non-PII account identifier used to scope local server caches
+  /// without storing raw usernames in SharedPreferences.
+  String get accountKey {
+    final seed = username.trim().toLowerCase().isNotEmpty
+        ? 'u:${username.trim().toLowerCase()}'
+        : 'h:$sessionAuthHash';
+    return sha256.convert(utf8.encode(seed)).toString().substring(0, 24);
+  }
+
+  AuthSession copyWith({DateTime? lastVerifiedAt}) => AuthSession(
+        username: username,
+        sessionAuthHash: sessionAuthHash,
+        isPremium: isPremium,
+        status: status,
+        trafficUsed: trafficUsed,
+        trafficMax: trafficMax,
+        locHash: locHash,
+        alc: alc,
+        lastVerifiedAt: lastVerifiedAt ?? this.lastVerifiedAt,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'username': username,
+        'session_auth_hash': sessionAuthHash,
+        'is_premium': isPremium,
+        'status': status,
+        'traffic_used': trafficUsed,
+        'traffic_max': trafficMax,
+        'loc_hash': locHash,
+        'alc': alc,
+        if (lastVerifiedAt != null) 'last_verified_ms': lastVerifiedAt!.millisecondsSinceEpoch,
+      };
+
+  static AuthSession? fromJson(Map<String, dynamic> json) {
+    final hash = (json['session_auth_hash'] ?? '').toString();
+    if (hash.isEmpty) return null;
+    final rawAlc = json['alc'];
+    final alc = rawAlc is List
+        ? rawAlc.map((e) => e.toString()).where((e) => e.isNotEmpty).toList(growable: false)
+        : const <String>[];
+    final verifiedMs = (json['last_verified_ms'] as num?)?.toInt();
+    return AuthSession(
+      username: (json['username'] ?? '').toString(),
+      sessionAuthHash: hash,
+      isPremium: json['is_premium'] == true,
+      status: (json['status'] as num?)?.toInt() ?? 1,
+      trafficUsed: (json['traffic_used'] as num?)?.toInt() ?? 0,
+      trafficMax: (json['traffic_max'] as num?)?.toInt() ?? -1,
+      locHash: (json['loc_hash'] ?? '').toString(),
+      alc: alc,
+      lastVerifiedAt: verifiedMs != null ? DateTime.fromMillisecondsSinceEpoch(verifiedMs) : null,
+    );
+  }
 }
 
 /// Plain proxy credentials after Base64 decoding.

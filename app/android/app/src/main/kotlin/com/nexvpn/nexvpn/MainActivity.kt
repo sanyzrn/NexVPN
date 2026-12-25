@@ -12,6 +12,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val executor = Executors.newSingleThreadExecutor()
+    private val probeHostsExecutor = Executors.newSingleThreadExecutor()
     private var pendingConfig: String? = null
     private var pendingStartResult: MethodChannel.Result? = null
 
@@ -165,6 +166,5 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQUEST_VPN = 4011
-        private val probeHostsExecutor = Executors.newSingleThreadExecutor()
     }
 }

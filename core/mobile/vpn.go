@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -32,6 +33,7 @@ type PlatformBridge interface {
 	StopNetworkMonitor()
 	GetInterfacesJSON() (string, error)
 	ClearDNSCache()
+	LogLifecycle(stage string, detail string)
 }
 
 type tunOptionsPayload struct {
@@ -59,43 +61,108 @@ var (
 	tunnelMu      sync.Mutex
 	activeRunner  *runner.Runner
 	activeMonitor *androidInterfaceMonitor
+	startSeq      atomic.Uint64
 )
 
 // StartTunnel resolves proxy hostnames, wires the in-memory sing-box core to
 // Android's VpnService bridge, and starts the tunnel without writing any
 // configuration or credentials to disk.
+//
+// Crucially, it waits for the underlying physical network interface to be
+// registered with sing-box's NetworkManager before returning so post-start
+// probes never race with an empty interface table (`no available network interface`).
 func StartTunnel(configJSON string, bridge PlatformBridge) error {
 	if bridge == nil {
 		return errors.New("platform bridge is required")
 	}
-	StopTunnel()
+	mySeq := startSeq.Add(1)
+	stopTunnelInternal()
 
+	startAt := time.Now()
+	resolveStart := time.Now()
 	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	bootstrapped, _ := runner.ResolveProxyHosts(resolveCtx, configJSON, 4*time.Second)
+	bootstrapped, resolved := runner.ResolveProxyHosts(resolveCtx, configJSON, 4*time.Second)
 	resolveCancel()
+	bridge.LogLifecycle("resolve_done", fmt.Sprintf("resolved=%d elapsed_ms=%d", len(resolved), time.Since(resolveStart).Milliseconds()))
 
-	platform := &androidPlatform{bridge: bridge}
+	if startSeq.Load() != mySeq {
+		return errors.New("start cancelled")
+	}
+
+	platform := &androidPlatform{
+		bridge:  bridge,
+		readyCh: make(chan struct{}),
+	}
 	ctx := runner.NewContext(context.Background())
 	ctx = service.ContextWith[adapter.PlatformInterface](ctx, platform)
 
 	r := runner.NewRunner()
+	defer func() {
+		tunnelMu.Lock()
+		if pendingMonitor == platform.monitor {
+			pendingMonitor = nil
+		}
+		tunnelMu.Unlock()
+	}()
+	coreStart := time.Now()
 	if err := r.StartWithContext(ctx, bootstrapped); err != nil {
+		bridge.LogLifecycle("core_start_error", err.Error())
 		return err
+	}
+	bridge.LogLifecycle("core_started", fmt.Sprintf("elapsed_ms=%d", time.Since(coreStart).Milliseconds()))
+
+	if startSeq.Load() != mySeq {
+		_ = r.Stop()
+		return errors.New("start cancelled")
+	}
+
+	// Ensure at least one usable non-TUN interface is registered before
+	// reporting the tunnel as started (bounded so offline networks never hang).
+	if !platform.hasUsableInterface() {
+		bridge.LogLifecycle("interface_wait", "waiting for physical network interface")
+		waitStart := time.Now()
+		select {
+		case <-platform.readyCh:
+			bridge.LogLifecycle("interface_ready", fmt.Sprintf("iface=%s waited_ms=%d", platform.defaultInterfaceSummary(), time.Since(waitStart).Milliseconds()))
+		case <-time.After(2500 * time.Millisecond):
+			bridge.LogLifecycle("interface_missing", "timed out waiting for non-TUN interface")
+		}
+	} else {
+		bridge.LogLifecycle("interface_ready", platform.defaultInterfaceSummary())
+	}
+
+	if startSeq.Load() != mySeq {
+		_ = r.Stop()
+		return errors.New("start cancelled")
 	}
 
 	tunnelMu.Lock()
+	if startSeq.Load() != mySeq {
+		tunnelMu.Unlock()
+		_ = r.Stop()
+		return errors.New("start cancelled")
+	}
 	activeRunner = r
 	activeMonitor = platform.monitor
 	tunnelMu.Unlock()
+
+	bridge.LogLifecycle("tunnel_ready", fmt.Sprintf("total_start_ms=%d", time.Since(startAt).Milliseconds()))
 	return nil
 }
 
-// StopTunnel stops the active in-memory tunnel and clears proxy credentials.
+// StopTunnel cancels any in-flight start, stops the active in-memory tunnel,
+// and clears proxy credentials.
 func StopTunnel() {
+	startSeq.Add(1)
+	stopTunnelInternal()
+}
+
+func stopTunnelInternal() {
 	tunnelMu.Lock()
 	r := activeRunner
 	activeRunner = nil
 	activeMonitor = nil
+	pendingMonitor = nil
 	tunnelMu.Unlock()
 	if r != nil {
 		_ = r.Stop()
@@ -111,20 +178,42 @@ func IsTunnelRunning() bool {
 }
 
 // UpdateDefaultInterface notifies the running core when Android switches
-// default network (Wi-Fi, cellular, or lost).
+// default network (Wi-Fi, cellular, or lost). Runs the update on a dedicated
+// goroutine and waits with a bounded timeout (matching libbox's Android stack
+// fix) so initial network registration finishes before StartTunnel returns
+// while never deadlocking ConnectivityManager callback threads.
 func UpdateDefaultInterface(name string, index int32, isExpensive bool, isConstrained bool) {
 	tunnelMu.Lock()
 	m := activeMonitor
-	tunnelMu.Unlock()
-	if m != nil {
-		// Dispatch asynchronously so ConnectivityManager callback threads never
-		// deadlock with Go's network manager lock.
-		go m.update(name, int(index), isExpensive, isConstrained)
+	if m == nil {
+		m = pendingMonitor
 	}
+	tunnelMu.Unlock()
+	if m == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.update(name, int(index), isExpensive, isConstrained)
+	}()
+	select {
+	case <-done:
+	case <-time.After(1500 * time.Millisecond):
+	}
+}
+
+var pendingMonitor *androidInterfaceMonitor
+
+// MarkDNSCacheStale expires cached proxy IPv4 TTLs after a network change
+// while keeping the last-known-good real IPv4s as a fallback.
+func MarkDNSCacheStale() {
+	runner.MarkProxyIPCacheStale()
 }
 
 // ResetNetwork resets active tunnel sockets after a network transition.
 func ResetNetwork() {
+	runner.MarkProxyIPCacheStale()
 	tunnelMu.Lock()
 	r := activeRunner
 	tunnelMu.Unlock()
@@ -168,6 +257,8 @@ type androidPlatform struct {
 	bridge         PlatformBridge
 	networkManager adapter.NetworkManager
 	monitor        *androidInterfaceMonitor
+	readyCh        chan struct{}
+	readyOnce      sync.Once
 
 	mu            sync.Mutex
 	myTunName     string
@@ -175,6 +266,48 @@ type androidPlatform struct {
 	defaultIface  *control.Interface
 	isExpensive   bool
 	isConstrained bool
+}
+
+func (p *androidPlatform) signalReady() {
+	if p.readyCh != nil {
+		p.readyOnce.Do(func() {
+			close(p.readyCh)
+		})
+	}
+}
+
+func (p *androidPlatform) hasUsableInterface() bool {
+	if p.networkManager == nil {
+		return false
+	}
+	p.mu.Lock()
+	myTun := p.myTunName
+	p.mu.Unlock()
+	for _, it := range p.networkManager.NetworkInterfaces() {
+		if it.Name != "" && it.Name != myTun {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *androidPlatform) defaultInterfaceSummary() string {
+	p.mu.Lock()
+	def := p.defaultIface
+	myTun := p.myTunName
+	p.mu.Unlock()
+	count := 0
+	if p.networkManager != nil {
+		for _, it := range p.networkManager.NetworkInterfaces() {
+			if it.Name != "" && it.Name != myTun {
+				count++
+			}
+		}
+	}
+	if def != nil {
+		return fmt.Sprintf("iface=%s index=%d usable=%d", def.Name, def.Index, count)
+	}
+	return fmt.Sprintf("iface=none usable=%d", count)
 }
 
 func (p *androidPlatform) Initialize(networkManager adapter.NetworkManager) error {
@@ -185,7 +318,11 @@ func (p *androidPlatform) Initialize(networkManager adapter.NetworkManager) erro
 func (p *androidPlatform) UsePlatformAutoDetectInterfaceControl() bool { return true }
 
 func (p *androidPlatform) AutoDetectInterfaceControl(fd int) error {
-	return p.bridge.ProtectFD(int32(fd))
+	err := p.bridge.ProtectFD(int32(fd))
+	if err != nil {
+		p.bridge.LogLifecycle("protect_failed", err.Error())
+	}
+	return err
 }
 
 func (p *androidPlatform) UsePlatformInterface() bool { return true }
@@ -246,6 +383,7 @@ func (p *androidPlatform) OpenInterface(options *tun.Options, _ option.TunPlatfo
 	if p.monitor != nil {
 		p.monitor.RegisterMyInterface(name)
 	}
+	p.bridge.LogLifecycle("tun_open", fmt.Sprintf("name=%s mtu=%d", name, options.MTU))
 	return tun.New(*options)
 }
 
@@ -267,6 +405,11 @@ func (p *androidPlatform) CreateDefaultInterfaceMonitor(log logger.Logger) tun.D
 	p.mu.Lock()
 	p.monitor = m
 	p.mu.Unlock()
+	// Expose monitor immediately so StartNetworkMonitor's initial synchronous
+	// update can find it before StartTunnel finishes assigning activeMonitor.
+	tunnelMu.Lock()
+	pendingMonitor = m
+	tunnelMu.Unlock()
 	return m
 }
 
@@ -414,16 +557,25 @@ func (m *androidInterfaceMonitor) update(name string, index int, isExpensive boo
 	p.isExpensive = isExpensive
 	p.isConstrained = isConstrained
 	nm := p.networkManager
+	myTun := p.myTunName
 	p.mu.Unlock()
 
 	if nm != nil {
 		if err := nm.UpdateInterfaces(); err != nil {
 			m.logger.Error("update interfaces: ", err)
+			p.bridge.LogLifecycle("interface_update_error", err.Error())
+		} else {
+			for _, it := range nm.NetworkInterfaces() {
+				if it.Name != "" && it.Name != myTun {
+					p.signalReady()
+					break
+				}
+			}
 		}
 	}
 
 	p.mu.Lock()
-	if index == -1 || nm == nil {
+	if (index == -1 && name == "") || nm == nil {
 		p.defaultIface = nil
 		m.initialized = true
 		cbs := m.callbacks.Array()
@@ -433,14 +585,26 @@ func (m *androidInterfaceMonitor) update(name string, index int, isExpensive boo
 		}
 		return
 	}
-	newIface, err := nm.InterfaceFinder().ByIndex(index)
-	if err != nil {
+	var newIface *control.Interface
+	var err error
+	if index >= 0 {
+		newIface, err = nm.InterfaceFinder().ByIndex(index)
+	}
+	if (err != nil || newIface == nil) && name != "" {
+		newIface, err = nm.InterfaceFinder().ByName(name)
+	}
+	if err != nil || newIface == nil {
 		p.mu.Unlock()
 		m.logger.Error("find updated interface ", name, ": ", err)
 		return
 	}
+	if newIface.Name == myTun {
+		p.mu.Unlock()
+		return
+	}
 	oldIface := p.defaultIface
 	p.defaultIface = newIface
+	changed := m.initialized && (oldIface == nil || oldIface.Name != newIface.Name || oldIface.Index != newIface.Index)
 	if m.initialized && oldIface != nil && oldIface.Name == newIface.Name && oldIface.Index == newIface.Index {
 		p.mu.Unlock()
 		return
@@ -448,6 +612,11 @@ func (m *androidInterfaceMonitor) update(name string, index int, isExpensive boo
 	m.initialized = true
 	cbs := m.callbacks.Array()
 	p.mu.Unlock()
+	if changed {
+		runner.MarkProxyIPCacheStale()
+		p.bridge.LogLifecycle("default_iface_changed", fmt.Sprintf("iface=%s index=%d", newIface.Name, newIface.Index))
+	}
+	p.signalReady()
 	for _, cb := range cbs {
 		cb(newIface, 0)
 	}

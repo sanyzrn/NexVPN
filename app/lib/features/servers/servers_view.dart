@@ -96,7 +96,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
     final staged = _staged;
     if (staged == null) return;
     final l = AppLocalizations.of(context);
-    final servers = ref.read(serversProvider).asData?.value ?? const <ServerNode>[];
+    final servers = ref.read(serversStateProvider).nodes;
     final siblings = servers.where((s) => s.dcId == staged.dcId).toList(growable: false);
     await ref.read(tunnelProvider.notifier).connect(staged, siblings: siblings);
     if (!mounted) return;
@@ -157,7 +157,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
       );
     }
 
-    final serversAsync = ref.watch(serversProvider);
+    final serversState = ref.watch(serversStateProvider);
     final tunnel = ref.watch(tunnelProvider);
     final latency = ref.watch(latencyProvider);
     final query = _searchController.text.trim().toLowerCase();
@@ -193,8 +193,8 @@ class _ServersViewState extends ConsumerState<ServersView> {
                         notifier.cancelSweep();
                         return;
                       }
-                      final nodes = serversAsync.asData?.value;
-                      if (nodes != null && nodes.isNotEmpty) {
+                      final nodes = serversState.nodes;
+                      if (nodes.isNotEmpty) {
                         unawaited(notifier.measureDatacenters(nodes, force: true));
                       }
                     },
@@ -204,12 +204,19 @@ class _ServersViewState extends ConsumerState<ServersView> {
                     tooltip: l.retry,
                     constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                     padding: EdgeInsets.zero,
-                    icon: Icon(Icons.refresh, size: 17, color: c.textSecondary),
-                    onPressed: () async {
-                      _autoSwept = false;
-                      await ref.read(serverCacheProvider).clear();
-                      ref.invalidate(serversProvider);
-                    },
+                    icon: serversState.isRefreshing
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 1.8, color: c.textSecondary),
+                          )
+                        : Icon(Icons.refresh, size: 17, color: c.textSecondary),
+                    onPressed: serversState.isRefreshing
+                        ? null
+                        : () {
+                            _autoSwept = false;
+                            unawaited(ref.read(serversStateProvider.notifier).refresh());
+                          },
                   ),
                 ],
               ),
@@ -314,36 +321,66 @@ class _ServersViewState extends ConsumerState<ServersView> {
                 ],
               ),
               const SizedBox(height: 10),
-              serversAsync.when(
-                loading: () => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Center(
-                    child: Column(
-                      children: [
-                        SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
+              if (serversState.isStale && serversState.hasNodes && serversState.error != null) ...[
+                AppCard(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  child: Row(
+                    children: [
+                      Icon(Icons.cloud_off_outlined, size: 14, color: c.warn),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          l.serversStaleNote,
+                          style: TextStyle(fontSize: 10.5, color: c.textSecondary),
                         ),
-                        const SizedBox(height: 10),
-                        Text(l.serversLoading, style: TextStyle(fontSize: 12, color: c.textSecondary)),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton(
+                        onPressed: serversState.isRefreshing
+                            ? null
+                            : () => unawaited(ref.read(serversStateProvider.notifier).refresh()),
+                        child: Text(l.retry, style: TextStyle(fontSize: 11, color: c.accent)),
+                      ),
+                    ],
                   ),
                 ),
-                error: (err, _) => Column(
-                  children: [
-                    ErrorBanner(
-                      message: err is AppError ? localizeAppError(l, err.code) : l.serversError,
-                    ),
-                    const SizedBox(height: 8),
-                    SecondaryButton(
-                      label: l.retry,
-                      onPressed: () => ref.invalidate(serversProvider),
-                    ),
-                  ],
-                ),
-                data: (nodes) {
+                const SizedBox(height: 8),
+              ],
+              Builder(
+                builder: (context) {
+                  if (serversState.isLoading && !serversState.hasNodes) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: Column(
+                          children: [
+                            SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(l.serversLoading, style: TextStyle(fontSize: 12, color: c.textSecondary)),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+                  if (!serversState.hasNodes && serversState.error != null) {
+                    return Column(
+                      children: [
+                        ErrorBanner(
+                          message: localizeAppError(l, serversState.error!.code),
+                        ),
+                        const SizedBox(height: 8),
+                        SecondaryButton(
+                          label: l.retry,
+                          onPressed: () => unawaited(ref.read(serversStateProvider.notifier).refresh()),
+                        ),
+                      ],
+                    );
+                  }
+                  final nodes = serversState.nodes;
                   _maybeAutoMeasure(nodes);
                   final filtered = nodes.where((node) {
                     if (_filter == 1 && node.isPro) return false;

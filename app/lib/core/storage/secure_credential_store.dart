@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../domain/vpn_provider.dart';
@@ -6,6 +8,8 @@ import '../domain/vpn_provider.dart';
 abstract class CredentialStore {
   Future<String?> readSessionAuthHash();
   Future<void> writeSessionAuthHash(String value);
+  Future<AuthSession?> readCachedSession();
+  Future<void> writeCachedSession(AuthSession session);
   Future<ProxyCredentials?> readProxyCredentials();
   Future<void> writeProxyCredentials(ProxyCredentials credentials);
   Future<void> clearAll();
@@ -18,6 +22,7 @@ class SecureCredentialStore implements CredentialStore {
       : _storage = storage ?? const FlutterSecureStorage();
 
   static const _sessionKey = 'ws_session_auth_hash';
+  static const _sessionMetaKey = 'ws_session_meta_v1';
   static const _proxyUserKey = 'ws_proxy_username';
   static const _proxyPassKey = 'ws_proxy_password';
 
@@ -33,6 +38,25 @@ class SecureCredentialStore implements CredentialStore {
   @override
   Future<void> writeSessionAuthHash(String value) =>
       _storage.write(key: _sessionKey, value: value);
+
+  @override
+  Future<AuthSession?> readCachedSession() async {
+    final raw = await _storage.read(key: _sessionMetaKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      return AuthSession.fromJson(Map<String, dynamic>.from(decoded));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> writeCachedSession(AuthSession session) async {
+    await _storage.write(key: _sessionKey, value: session.sessionAuthHash);
+    await _storage.write(key: _sessionMetaKey, value: jsonEncode(session.toJson()));
+  }
 
   @override
   Future<ProxyCredentials?> readProxyCredentials() async {
@@ -51,6 +75,7 @@ class SecureCredentialStore implements CredentialStore {
   @override
   Future<void> clearAll() async {
     await _storage.delete(key: _sessionKey);
+    await _storage.delete(key: _sessionMetaKey);
     await _storage.delete(key: _proxyUserKey);
     await _storage.delete(key: _proxyPassKey);
   }
@@ -59,6 +84,7 @@ class SecureCredentialStore implements CredentialStore {
 /// In-memory implementation used by tests only.
 class InMemoryCredentialStore implements CredentialStore {
   String? _sessionAuthHash;
+  AuthSession? _cachedSession;
   ProxyCredentials? _proxyCredentials;
 
   @override
@@ -66,6 +92,15 @@ class InMemoryCredentialStore implements CredentialStore {
 
   @override
   Future<void> writeSessionAuthHash(String value) async => _sessionAuthHash = value;
+
+  @override
+  Future<AuthSession?> readCachedSession() async => _cachedSession;
+
+  @override
+  Future<void> writeCachedSession(AuthSession session) async {
+    _sessionAuthHash = session.sessionAuthHash;
+    _cachedSession = session;
+  }
 
   @override
   Future<ProxyCredentials?> readProxyCredentials() async => _proxyCredentials;
@@ -77,6 +112,7 @@ class InMemoryCredentialStore implements CredentialStore {
   @override
   Future<void> clearAll() async {
     _sessionAuthHash = null;
+    _cachedSession = null;
     _proxyCredentials = null;
   }
 }

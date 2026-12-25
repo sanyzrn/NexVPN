@@ -124,6 +124,25 @@ class LatencyNotifier extends Notifier<LatencyState> {
     }
   }
 
+  /// Marks all cached latency entries stale after a network/ISP switch so the
+  /// next connect or sweep re-measures on the new path while preserving the
+  /// last values for display until refreshed.
+  void markAllStale() {
+    if (_disposed || state.byHost.isEmpty) return;
+    final next = <String, HostLatencyEntry>{
+      for (final e in state.byHost.entries) e.key: e.value.markStale(),
+    };
+    state = state.copyWith(byHost: next);
+  }
+
+  /// Clears all latency measurements (used on sign-out).
+  void clear() {
+    _sweepGen++;
+    if (!_disposed) {
+      state = const LatencyState();
+    }
+  }
+
   /// Measures one representative healthy host per unlocked datacenter with
   /// bounded concurrency (zero TUN, zero route edits). Streams results live
   /// as each datacenter completes.

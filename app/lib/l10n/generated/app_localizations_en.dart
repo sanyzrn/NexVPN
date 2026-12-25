@@ -489,4 +489,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get probeKeptActive => 'Check timed out — tunnel stayed active.';
+
+  @override
+  String get sessionOfflineNote =>
+      'Using saved session — API unreachable right now.';
+
+  @override
+  String get serversStaleNote => 'Showing saved server list — refresh failed.';
 }

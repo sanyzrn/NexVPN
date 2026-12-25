@@ -86,33 +86,47 @@ Output events are JSON lines on stdout (`status`, `probe`, `error`).
 ## Android
 
 The Flutter Android side uses a MethodChannel (`com.nexvpn/tunnel`:
-`start`, `stop`, `probe` with optional `detailed` phase breakdown) and an
-EventChannel (`com.nexvpn/tunnel_events`) for lifecycle/revocation updates:
+`start`, `stop`, `probe` with optional `detailed` phase breakdown,
+`probeHosts` for zero-TUN latency sweeps) and an EventChannel
+(`com.nexvpn/tunnel_events`) for lifecycle, TUN selection, network-change,
+and revocation updates:
 
 - `app/android/app/src/main/kotlin/com/nexvpn/nexvpn/ProxyVpnService.kt`:
-  `VpnService` + libbox v1.14.4 `CommandServer`, initializes `Libbox.setup()`
-  in `noBackupFilesDir`, deletes libbox's transient `configuration.json`
-  snapshot immediately after starting and on shutdown, monitors default
-  network changes via `ConnectivityManager.NetworkCallback`, foreground
-  notification, and excludes the app's own package from the tunnel so the
-  core's proxy sockets and probe never loop back into the TUN.
+  `VpnService` backed by NexVPN's in-memory `core/mobile` sing-box bridge
+  (`adapter.PlatformInterface`). Configuration JSON and proxy credentials stay
+  strictly in memory — no `configuration.json` snapshot is written to disk.
+  It monitors the underlying non-VPN network via
+  `ConnectivityManager.NetworkCallback`, waits for interface registration
+  before signaling tunnel start, emits redacted lifecycle stage events,
+  excludes the app's own package so proxy sockets and probes never loop back
+  into the TUN, and uses a foreground notification.
 - `MainActivity.kt` / `TunnelBridge.kt`: VPN consent, MethodChannel +
-  EventChannel, and probe via the combined `nexvpn-core.aar` helper
-  (`io.nekohasekai.mobile.Mobile.probeProxyJSON` / `probeProxyDetailedJSON`).
+  EventChannel, and probe helpers via `nexvpn-core.aar`
+  (`io.nekohasekai.mobile.Mobile`).
 - Manifest: `allowBackup=false`, cleartext off, VPN service permission,
   foreground-service type `specialUse` (Android 14+).
 - `scripts/build_core_android.ps1` (Windows) and `scripts/build_core_android.sh`
-  (Linux/macOS) generate a **single combined**
-  `app/android/app/libs/nexvpn-core.aar` containing both
-  `io.nekohasekai.libbox.*` and `io.nekohasekai.mobile.*` (avoids duplicate
-  `go.Seq` classes and duplicate `libgojni.so` runtimes). Passes
-  `-checklinkname=0` for sing-box's `pidfd_android.go` linkname workaround.
+  (Linux/macOS) generate `app/android/app/libs/nexvpn-core.aar` from
+  `core/mobile`.
 - `scripts/build_android.ps1` / `scripts/build_android.sh` build the APK.
 
-**Status:** Combined AAR (`nexvpn-core.aar`), Kotlin bridge, and release APK
-(`app/build/app/outputs/flutter-apk/app-release.apk`) build cleanly. Live
-Windscribe VPN tunnel connectivity on a physical Android device still requires
-device-level verification.
+## Windscribe API & session resilience
+
+- Uses Windscribe's official public primary/backup domains
+  (`windscribe.com`, `totallyacdn.com`) keeping API and asset hosts separate.
+- When static domains fail with transport/DNS/TLS errors, performs bounded
+  strict-TLS DNS-over-HTTPS TXT discovery of
+  `dynamic-api-host.windscribe.com` (verified from
+  `Windscribe/browser-extension-mv3/src/api/doh.ts`), strictly validates the
+  returned FQDN, and caches the working domain in memory with a TTL.
+- Strict TLS validation is always enforced; redirects are rejected; non-idempotent
+  POSTs only fail over on pre-transmission errors (`connectionError`,
+  `connectionTimeout`, `badCertificate`).
+- Valid sessions are persisted in OS secure storage (`FlutterSecureStorage`)
+  and server catalogs are cached per account (`accountKey` SHA-256 prefix) so
+  offline restarts, ISP switches, and failed refreshes never clear valid data.
+  Genuine session invalidation/expiration (`701`/`704`), account suspension
+  (`706`), and explicit sign-out clear stored secrets and account cache.
 
 ## Windscribe API notes (verified against the live API)
 

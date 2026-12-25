@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -14,19 +15,47 @@ import 'windscribe_models.dart';
 /// Hardened Windscribe API client for the HTTPS proxy flow.
 ///
 /// Hardening rules:
-/// - exact host allowlist (API and asset hosts kept separate)
+/// - static host allowlist (`windscribe.com`, `totallyacdn.com`), keeping API
+///   and asset hosts separate
+/// - optional dynamic API base domain discovery ONLY via strict-TLS DoH TXT
+///   lookup of Windscribe's official `dynamic-api-host.windscribe.com` record
+///   (matching `Windscribe/browser-extension-mv3/src/api/doh.ts`), strictly
+///   validated as a public FQDN and cached in memory with a TTL
+/// - remembers the last working base domain so subsequent calls avoid stalling
+///   on a blocked primary domain
 /// - no redirects (`followRedirects: false`, `maxRedirects: 0`)
-/// - HTTPS only, strict TLS
-/// - no dynamic DNS-discovered API domains
-/// - bounded timeouts; failover only for approved hosts on idempotent GETs
+/// - HTTPS only, strict system-CA TLS validation (never bypassed)
+/// - bounded timeouts; non-idempotent POST calls only fail over on
+///   pre-transmission errors (`connectionError`, `connectionTimeout`,
+///   `badCertificate`), never on `receiveTimeout`/`sendTimeout`
 class WindscribeApiClient {
   WindscribeApiClient({
     Dio? dio,
+    Dio? dohDio,
     this.logger,
-  }) : _dio = _harden(dio ?? Dio());
+    Future<String?> Function()? dynamicDomainResolver,
+    DateTime Function()? now,
+    bool enableDynamicDiscovery = WindscribeConstants.allowDynamicApiDiscovery,
+  })  : _dio = _harden(dio ?? Dio()),
+        _dohDio = _hardenDoh(dohDio ?? Dio()),
+        _dynamicDomainResolver = dynamicDomainResolver,
+        _now = now ?? DateTime.now,
+        _enableDynamicDiscovery = enableDynamicDiscovery;
 
   final Dio _dio;
+  final Dio _dohDio;
+  final Future<String?> Function()? _dynamicDomainResolver;
+  final DateTime Function() _now;
+  final bool _enableDynamicDiscovery;
   RedactedLogger? logger;
+
+  String? _workingBaseDomain;
+  String? _dynamicBaseDomain;
+  DateTime? _dynamicExpiresAt;
+  Future<String?>? _inFlightDiscovery;
+
+  static final RegExp _domainLabelRe = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+  static final RegExp _ipv4LiteralRe = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$');
 
   static Dio _harden(Dio dio) {
     dio.options.followRedirects = false;
@@ -41,6 +70,31 @@ class WindscribeApiClient {
       'Accept': 'application/json',
     });
     return dio;
+  }
+
+  static Dio _hardenDoh(Dio dio) {
+    dio.options.followRedirects = false;
+    dio.options.maxRedirects = 0;
+    dio.options.validateStatus = (status) => status != null && status < 600;
+    dio.options.connectTimeout = const Duration(seconds: 3);
+    dio.options.receiveTimeout = const Duration(seconds: 4);
+    dio.options.sendTimeout = const Duration(seconds: 3);
+    dio.options.responseType = ResponseType.json;
+    return dio;
+  }
+
+  /// Extra verified Windscribe API/asset hostnames discovered via DoH TXT so
+  /// the tunnel's `remote-dns` rules can route them cleanly through the proxy.
+  List<String> get activeExtraApiDomains {
+    final dyn = _freshDynamicBaseDomain();
+    if (dyn == null || WindscribeConstants.baseDomains.contains(dyn)) {
+      return const <String>[];
+    }
+    return <String>['api.$dyn', 'assets.$dyn'];
+  }
+
+  void resetWorkingDomain() {
+    _workingBaseDomain = null;
   }
 
   // ---------------------------------------------------------------------
@@ -75,19 +129,76 @@ class WindscribeApiClient {
       '$path?platform=${WindscribeConstants.platform}&time=${_time()}';
 
   // ---------------------------------------------------------------------
-  // Core request with allowlist, redirect rejection, and failover
+  // Host allowlist, TXT validation, and DoH dynamic API discovery
   // ---------------------------------------------------------------------
 
-  bool _isAllowedHost(String host, {required bool asset}) {
+  /// Strictly validates a base domain returned by the official DoH TXT record
+  /// (`dynamic-api-host.windscribe.com`). Rejects IP literals, schemes, paths,
+  /// ports, wildcards, whitespace, localhost, and malformed labels.
+  static String? validateDynamicBaseDomain(String? raw) {
+    if (raw == null) return null;
+    var s = raw.trim();
+    if (s.isEmpty) return null;
+    // DoH JSON TXT values are typically quoted, e.g. `"example.com"`.
+    // Handle multi-chunk quoted strings cleanly by stripping quotes only when
+    // balanced on chunks.
+    if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+      final unquoted = s.replaceAll('"', '').trim();
+      s = unquoted;
+    }
+    s = s.toLowerCase();
+    if (s.endsWith('.')) s = s.substring(0, s.length - 1);
+    if (s.isEmpty || s.length > 253) return null;
+    if (s.contains('://') ||
+        s.contains('/') ||
+        s.contains(':') ||
+        s.contains('*') ||
+        s.contains(' ') ||
+        s.contains('\t') ||
+        s.contains('@') ||
+        s.contains('?')) {
+      return null;
+    }
+    if (_ipv4LiteralRe.hasMatch(s)) return null;
+    if (s == 'localhost' ||
+        s.endsWith('.localhost') ||
+        s.endsWith('.local') ||
+        s.endsWith('.internal') ||
+        s.endsWith('.invalid') ||
+        s.endsWith('.test') ||
+        s.endsWith('.example')) {
+      return null;
+    }
+    final labels = s.split('.');
+    if (labels.length < 2) return null;
+    for (final label in labels) {
+      if (!_domainLabelRe.hasMatch(label)) return null;
+    }
+    // Reject bare `api.`/`assets.` prefixes so we always compose them cleanly.
+    if (s.startsWith('api.') || s.startsWith('assets.')) return null;
+    return s;
+  }
+
+  String? _freshDynamicBaseDomain() {
+    final domain = _dynamicBaseDomain;
+    final exp = _dynamicExpiresAt;
+    if (domain == null || exp == null) return null;
+    if (!_now().isBefore(exp)) {
+      _dynamicBaseDomain = null;
+      _dynamicExpiresAt = null;
+      return null;
+    }
+    return domain;
+  }
+
+  bool _isApprovedStaticHost(String host, {required bool asset}) {
     final allow = asset ? WindscribeConstants.assetHosts : WindscribeConstants.apiHosts;
     return allow.contains(host);
   }
 
-  List<String> _candidates(String host, {required bool asset}) =>
-      candidatesFor(host, asset: asset);
-
-  /// Returns the ordered approved hosts starting with [host]. Throws when
-  /// [host] is not on the exact allowlist (dynamic or user hosts rejected).
+  /// Returns the ordered static approved hosts starting with [host]. Throws
+  /// when [host] is not on the exact static allowlist (dynamic or user hosts
+  /// are rejected here and handled only through validated DoH discovery).
   List<String> candidatesFor(String host, {required bool asset}) {
     final allow = asset ? WindscribeConstants.assetHosts : WindscribeConstants.apiHosts;
     if (!allow.contains(host)) {
@@ -95,6 +206,163 @@ class WindscribeApiClient {
     }
     return <String>[host, ...allow.where((h) => h != host)];
   }
+
+  List<String> _orderedStaticHosts(String defaultHost, {required bool asset}) {
+    final base = candidatesFor(defaultHost, asset: asset);
+    final working = _workingBaseDomain;
+    if (working == null) return base;
+    final preferred = asset ? 'assets.$working' : 'api.$working';
+    if (!base.contains(preferred)) return base;
+    return <String>[preferred, ...base.where((h) => h != preferred)];
+  }
+
+  String _baseDomainOf(String host, {required bool asset}) {
+    final prefix = asset ? 'assets.' : 'api.';
+    return host.startsWith(prefix) ? host.substring(prefix.length) : host;
+  }
+
+  Future<String?> _discoverDynamicBaseDomain() async {
+    if (!_enableDynamicDiscovery) return null;
+    final cached = _freshDynamicBaseDomain();
+    if (cached != null) return cached;
+    final inFlight = _inFlightDiscovery;
+    if (inFlight != null) return inFlight;
+
+    final future = _runDynamicDiscovery();
+    _inFlightDiscovery = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightDiscovery, future)) {
+        _inFlightDiscovery = null;
+      }
+    }
+  }
+
+  Future<String?> _runDynamicDiscovery() async {
+    String? raw;
+    if (_dynamicDomainResolver != null) {
+      try {
+        raw = await _dynamicDomainResolver();
+      } catch (_) {
+        raw = null;
+      }
+      final valid = validateDynamicBaseDomain(raw);
+      if (valid != null) {
+        _dynamicBaseDomain = valid;
+        _dynamicExpiresAt = _now().add(WindscribeConstants.dynamicDomainTtl);
+        logger?.info('dynamic API domain discovered via TXT');
+      }
+      return valid;
+    }
+
+    // Query Windscribe's official `dynamic-api-host.windscribe.com` TXT record
+    // across public strict-TLS DoH JSON endpoints with bounded parallel racing.
+    final cancelToken = CancelToken();
+    final completer = Completer<String?>();
+    var remaining = WindscribeConstants.dohTxtEndpoints.length;
+
+    void finish(String? value) {
+      if (completer.isCompleted) return;
+      if (value != null) {
+        completer.complete(value);
+        if (!cancelToken.isCancelled) cancelToken.cancel('resolved');
+        return;
+      }
+      remaining--;
+      if (remaining <= 0) {
+        completer.complete(null);
+      }
+    }
+
+    for (final endpoint in WindscribeConstants.dohTxtEndpoints) {
+      unawaited(() async {
+        try {
+          final uri = Uri.parse(
+            '$endpoint?name=${Uri.encodeQueryComponent(WindscribeConstants.dynamicApiTxtRecord)}&type=TXT',
+          );
+          if (uri.scheme != 'https') {
+            finish(null);
+            return;
+          }
+          final response = await _dohDio.get<dynamic>(
+            uri.toString(),
+            cancelToken: cancelToken,
+            options: Options(headers: const <String, String>{'Accept': 'application/dns-json'}),
+          );
+          final status = response.statusCode ?? 0;
+          if (status != 200 || response.redirects.isNotEmpty) {
+            finish(null);
+            return;
+          }
+          final map = _tryDecode(response.data);
+          final answers = map?['Answer'];
+          if (answers is List) {
+            for (final ans in answers) {
+              if (ans is! Map) continue;
+              final type = (ans['type'] as num?)?.toInt();
+              // DNS TXT record type is 16.
+              if (type != null && type != 16) continue;
+              final valid = validateDynamicBaseDomain(ans['data']?.toString());
+              if (valid != null) {
+                finish(valid);
+                return;
+              }
+            }
+          }
+          finish(null);
+        } catch (_) {
+          finish(null);
+        }
+      }());
+    }
+
+    final discovered = await completer.future.timeout(
+      const Duration(seconds: 4),
+      onTimeout: () {
+        if (!cancelToken.isCancelled) cancelToken.cancel('timeout');
+        return null;
+      },
+    );
+    if (discovered != null) {
+      _dynamicBaseDomain = discovered;
+      _dynamicExpiresAt = _now().add(WindscribeConstants.dynamicDomainTtl);
+      logger?.info('dynamic API domain discovered via DoH TXT');
+    } else {
+      logger?.warn('dynamic API DoH discovery unavailable');
+    }
+    return discovered;
+  }
+
+  /// True only for pre-transmission failures where retrying a POST on an
+  /// alternate approved host cannot cause duplicate server-side execution.
+  bool _isSafePreSendError(DioException err) {
+    switch (err.type) {
+      case DioExceptionType.connectionError:
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.badCertificate:
+        return true;
+      case DioExceptionType.unknown:
+        final text = (err.message ?? '').toLowerCase();
+        return text.contains('certificate') ||
+            text.contains('handshake') ||
+            text.contains('tls') ||
+            text.contains('failed host lookup') ||
+            text.contains('socketexception') ||
+            text.contains('connection refused') ||
+            text.contains('connection reset');
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.receiveTimeout:
+      case DioExceptionType.transformTimeout:
+      case DioExceptionType.badResponse:
+      case DioExceptionType.cancel:
+        return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Core request with allowlist, redirect rejection, and failover
+  // ---------------------------------------------------------------------
 
   Future<Map<String, dynamic>> _send({
     required String method,
@@ -104,16 +372,26 @@ class WindscribeApiClient {
     Map<String, dynamic>? body,
     String? bearer,
     required bool allowFailover,
+    bool allowPreSendFailover = false,
   }) async {
-    final candidates = _candidates(host, asset: asset);
-    final attemptHosts = allowFailover ? candidates : <String>[candidates.first];
+    final staticHosts = _orderedStaticHosts(host, asset: asset);
+    final attemptHosts = (allowFailover || allowPreSendFailover) ? staticHosts : <String>[staticHosts.first];
+    final triedHosts = <String>{};
     DioException? lastTransportError;
     AppError? lastApiError;
+    var allowDynamicAfterStatic = false;
 
-    for (final candidate in attemptHosts) {
+    Future<(Map<String, dynamic>?, bool)> attemptHost(String candidate, {required bool isDynamic}) async {
+      triedHosts.add(candidate);
       final uri = Uri.parse('https://$candidate/$pathAndQuery');
-      if (uri.scheme != 'https' || !_isAllowedHost(uri.host, asset: asset)) {
-        throw AppError(AppErrorCode.unknown, detail: 'request destination rejected');
+      if (uri.scheme != 'https') {
+        throw const AppError(AppErrorCode.unknown, detail: 'request destination rejected');
+      }
+      if (!isDynamic && !_isApprovedStaticHost(uri.host, asset: asset)) {
+        throw const AppError(AppErrorCode.unknown, detail: 'request destination rejected');
+      }
+      if (isDynamic && uri.host != candidate) {
+        throw const AppError(AppErrorCode.unknown, detail: 'request destination rejected');
       }
       final headers = <String, dynamic>{
         'Content-Type': 'application/json',
@@ -139,7 +417,8 @@ class WindscribeApiClient {
         if (status >= 400) {
           throw AppError(AppErrorCode.unknown, detail: 'HTTP $status');
         }
-        return map;
+        _workingBaseDomain = _baseDomainOf(candidate, asset: asset);
+        return (map, true);
       } on DioException catch (err) {
         final status = err.response?.statusCode;
         if (status != null && status >= 300 && status < 400) {
@@ -155,15 +434,64 @@ class WindscribeApiClient {
             }
           }
           lastApiError = AppError(AppErrorCode.unknown, detail: 'HTTP $status');
-          break;
+          return (null, false);
         }
         lastTransportError = err;
-        // Only idempotent calls may fail over to the next approved host.
-        if (!allowFailover) break;
+        final canRetry = allowFailover || (allowPreSendFailover && _isSafePreSendError(err));
+        return (null, canRetry);
       }
     }
 
-    if (lastApiError != null) throw lastApiError;
+    // If a validated DoH-discovered dynamic domain is currently the last
+    // working base domain, try it first so restricted ISPs don't stall on
+    // blocked static hosts on every single request.
+    final freshDyn = _freshDynamicBaseDomain();
+    if (_enableDynamicDiscovery &&
+        (allowFailover || allowPreSendFailover) &&
+        freshDyn != null &&
+        _workingBaseDomain == freshDyn &&
+        !WindscribeConstants.baseDomains.contains(freshDyn)) {
+      final dynHost = asset ? 'assets.$freshDyn' : 'api.$freshDyn';
+      final (map, shouldContinue) = await attemptHost(dynHost, isDynamic: true);
+      if (map != null) return map;
+      if (!shouldContinue) {
+        if (lastApiError != null) throw lastApiError!;
+        throw _mapDioError(lastTransportError);
+      }
+      _dynamicBaseDomain = null;
+      _dynamicExpiresAt = null;
+      _workingBaseDomain = null;
+    }
+
+    for (final candidate in attemptHosts) {
+      final (map, shouldContinue) = await attemptHost(candidate, isDynamic: false);
+      if (map != null) return map;
+      if (!shouldContinue) {
+        if (lastApiError != null) throw lastApiError!;
+        throw _mapDioError(lastTransportError);
+      }
+      allowDynamicAfterStatic = true;
+    }
+
+    // All static hosts failed with transport/DNS/TLS errors: try the cached or
+    // freshly discovered dynamic Windscribe API base domain (strict TLS).
+    if (allowDynamicAfterStatic && lastApiError == null && _enableDynamicDiscovery) {
+      final dynBase = await _discoverDynamicBaseDomain();
+      if (dynBase != null) {
+        final dynHost = asset ? 'assets.$dynBase' : 'api.$dynBase';
+        if (!triedHosts.contains(dynHost)) {
+          final (map, _) = await attemptHost(dynHost, isDynamic: true);
+          if (map != null) return map;
+          // Invalidate cached dynamic domain if it stopped working so a later
+          // attempt can re-query the TXT record.
+          _dynamicBaseDomain = null;
+          _dynamicExpiresAt = null;
+          if (_workingBaseDomain == dynBase) _workingBaseDomain = null;
+        }
+      }
+    }
+
+    if (lastApiError != null) throw lastApiError!;
     throw _mapDioError(lastTransportError);
   }
 
@@ -247,6 +575,7 @@ class WindscribeApiClient {
       asset: false,
       body: <String, dynamic>{'username': username, 'password': password},
       allowFailover: false,
+      allowPreSendFailover: true,
     );
   }
 
@@ -283,6 +612,7 @@ class WindscribeApiClient {
       asset: false,
       body: body,
       allowFailover: false,
+      allowPreSendFailover: true,
     );
   }
 

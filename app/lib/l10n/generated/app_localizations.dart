@@ -1009,6 +1009,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Check timed out — tunnel stayed active.'**
   String get probeKeptActive;
+
+  /// No description provided for @sessionOfflineNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Using saved session — API unreachable right now.'**
+  String get sessionOfflineNote;
+
+  /// No description provided for @serversStaleNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing saved server list — refresh failed.'**
+  String get serversStaleNote;
 }
 
 class _AppLocalizationsDelegate

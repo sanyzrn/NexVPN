@@ -172,5 +172,7 @@
   "measureLatency": "پینگ",
   "stopMeasuring": "توقف",
   "latencyUnreachable": "غیرقابل‌دسترس",
-  "probeKeptActive": "بررسی منقضی شد — تونل فعال ماند."
+  "probeKeptActive": "بررسی منقضی شد — تونل فعال ماند.",
+  "sessionOfflineNote": "استفاده از نشست ذخیره‌شده — API فعلاً در دسترس نیست.",
+  "serversStaleNote": "نمایش فهرست ذخیره‌شده سرورها — تازه‌سازی ناموفق بود."
 }

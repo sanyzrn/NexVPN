@@ -17,6 +17,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.NetworkInterface
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Android VpnService backed by NexVPN's in-memory sing-box core (`core/mobile`).
@@ -29,17 +30,31 @@ import java.util.concurrent.Executors
  */
 class ProxyVpnService : VpnService(), PlatformBridge {
     private val worker = Executors.newSingleThreadExecutor()
+    private val stopWorker = Executors.newSingleThreadExecutor()
+    private val startGen = AtomicLong(0)
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
     private var stopping = false
 
+    @Volatile
+    private var lastDefaultNetworkName: String? = null
+
+    @Volatile
+    private var myTunName: String? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || intent.action == ACTION_STOP) {
             stopping = true
-            shutdown("command")
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            val stopSeq = startGen.incrementAndGet()
+            stopWorker.execute {
+                if (startGen.get() != stopSeq) return@execute
+                shutdown("command")
+                if (startGen.get() == stopSeq) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
             return START_NOT_STICKY
         }
         if (intent.action != ACTION_START) return START_NOT_STICKY
@@ -50,23 +65,27 @@ class ProxyVpnService : VpnService(), PlatformBridge {
             return START_NOT_STICKY
         }
         stopping = false
+        val myGen = startGen.incrementAndGet()
         startForeground(NOTIFICATION_ID, buildNotification())
         worker.execute {
             try {
-                if (stopping) return@execute
+                if (stopping || startGen.get() != myGen) return@execute
+                TunnelBridge.onLifecycle("permission_granted", "service_started")
                 Mobile.startTunnel(config, this)
-                if (stopping) {
+                if (stopping || startGen.get() != myGen) {
                     Mobile.stopTunnel()
                     return@execute
                 }
                 TunnelBridge.onStarted()
             } catch (t: Throwable) {
-                if (!stopping) {
+                if (!stopping && startGen.get() == myGen) {
                     TunnelBridge.onFailed(t.message ?: "core start failed")
                 }
-                shutdown("error")
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                if (startGen.get() == myGen) {
+                    shutdown("error")
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
         }
         return START_NOT_STICKY
@@ -74,6 +93,7 @@ class ProxyVpnService : VpnService(), PlatformBridge {
 
     override fun onRevoke() {
         stopping = true
+        startGen.incrementAndGet()
         shutdown("revoked")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -82,8 +102,10 @@ class ProxyVpnService : VpnService(), PlatformBridge {
 
     override fun onDestroy() {
         stopping = true
+        startGen.incrementAndGet()
         shutdown("destroyed")
         worker.shutdownNow()
+        stopWorker.shutdownNow()
         super.onDestroy()
     }
 
@@ -93,6 +115,8 @@ class ProxyVpnService : VpnService(), PlatformBridge {
             Mobile.stopTunnel()
         } catch (_: Throwable) {
         }
+        myTunName = null
+        lastDefaultNetworkName = null
         unregisterDefaultNetworkCallback()
         TunnelBridge.onStopped(reason)
     }
@@ -203,6 +227,7 @@ class ProxyVpnService : VpnService(), PlatformBridge {
         if (selectedAddr != null) {
             TunnelBridge.onTunSelected(selectedAddr)
         }
+        TunnelBridge.onLifecycle("tun_established", "mtu=$mtu v4=$hasV4 v6=$hasV6")
         // Transfer ownership to Go; Go dups and closes the detached fd.
         return pfd.detachFd()
     }
@@ -212,43 +237,66 @@ class ProxyVpnService : VpnService(), PlatformBridge {
         unregisterDefaultNetworkCallback()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                notifyDefaultInterface(cm, network)
+                notifyDefaultInterface(cm, network, fromCallback = true)
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                notifyDefaultInterface(cm, network)
+                notifyDefaultInterface(cm, network, fromCallback = true)
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                notifyDefaultInterface(cm, network)
+                notifyDefaultInterface(cm, network, fromCallback = true)
             }
 
             override fun onLost(network: Network) {
+                val hadNetwork = lastDefaultNetworkName != null
+                lastDefaultNetworkName = null
                 Mobile.updateDefaultInterface("", -1, false, false)
+                if (hadNetwork) {
+                    TunnelBridge.onNetworkChanged("lost")
+                }
             }
         }
         defaultNetworkCallback = cb
         cm.registerDefaultNetworkCallback(cb)
         val active = cm.activeNetwork
         if (active != null) {
-            notifyDefaultInterface(cm, active)
+            notifyDefaultInterface(cm, active, fromCallback = false)
         }
     }
 
-    private fun notifyDefaultInterface(cm: ConnectivityManager, network: Network) {
+    private fun notifyDefaultInterface(cm: ConnectivityManager, network: Network, fromCallback: Boolean) {
         try {
+            val caps = cm.getNetworkCapabilities(network)
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                return
+            }
             val lp = cm.getLinkProperties(network) ?: return
             val name = lp.interfaceName ?: return
-            val caps = cm.getNetworkCapabilities(network)
+            if (name == myTunName) return
             val isMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
             val index = try {
                 NetworkInterface.getByName(name)?.index ?: -1
             } catch (_: Throwable) {
                 -1
             }
+            val prev = lastDefaultNetworkName
+            lastDefaultNetworkName = name
             Mobile.updateDefaultInterface(name, index, isMetered, false)
+            if (fromCallback && prev != name) {
+                TunnelBridge.onNetworkChanged(if (prev == null) "available" else "switched")
+            }
         } catch (_: Throwable) {
         }
+    }
+
+    override fun logLifecycle(stage: String?, detail: String?) {
+        val s = stage ?: return
+        val d = detail ?: ""
+        if (s == "tun_open" && d.startsWith("name=")) {
+            myTunName = d.substringAfter("name=").substringBefore(' ')
+        }
+        TunnelBridge.onLifecycle(s, d)
     }
 
     override fun stopNetworkMonitor() {
@@ -270,9 +318,13 @@ class ProxyVpnService : VpnService(), PlatformBridge {
         if (cm != null) {
             try {
                 for (network in cm.allNetworks) {
+                    val caps = cm.getNetworkCapabilities(network)
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        continue
+                    }
                     val lp = cm.getLinkProperties(network) ?: continue
                     val name = lp.interfaceName ?: continue
-                    linkByName[name] = lp to cm.getNetworkCapabilities(network)
+                    linkByName[name] = lp to caps
                 }
             } catch (_: Throwable) {
             }
@@ -293,11 +345,26 @@ class ProxyVpnService : VpnService(), PlatformBridge {
             obj.put("mtu", try { iface.mtu } catch (_: Throwable) { 0 })
             obj.put("name", name)
 
+            val meta = linkByName[name]
             val addrs = JSONArray()
-            for (ia in iface.interfaceAddresses) {
-                val hostAddr = ia.address?.hostAddress ?: continue
-                val clean = hostAddr.substringBefore('%')
-                addrs.put("$clean/${ia.networkPrefixLength}")
+            try {
+                for (ia in iface.interfaceAddresses) {
+                    val hostAddr = ia.address?.hostAddress ?: continue
+                    val prefixLen = ia.networkPrefixLength.toInt()
+                    if (prefixLen < 0) continue
+                    val clean = hostAddr.substringBefore('%')
+                    addrs.put("$clean/$prefixLen")
+                }
+            } catch (_: Throwable) {
+            }
+            if (addrs.length() == 0 && meta != null) {
+                for (la in meta.first.linkAddresses) {
+                    val addr = la.address?.hostAddress ?: continue
+                    val clean = addr.substringBefore('%')
+                    if (la.prefixLength >= 0) {
+                        addrs.put("$clean/${la.prefixLength}")
+                    }
+                }
             }
             obj.put("addresses", addrs)
 
@@ -320,7 +387,6 @@ class ProxyVpnService : VpnService(), PlatformBridge {
             }
             obj.put("flags", flags)
 
-            val meta = linkByName[name]
             val dnsArr = JSONArray()
             val gwArr = JSONArray()
             var type = INTERFACE_TYPE_OTHER

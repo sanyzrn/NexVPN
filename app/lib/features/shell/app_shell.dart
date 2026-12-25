@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/domain/connection_state.dart';
 import '../../engine/tray_service.dart';
 import '../../l10n/generated/app_localizations.dart';
+import '../../state/auth_controller.dart';
 import '../../state/settings_controller.dart';
 import '../../state/tunnel_provider.dart';
 import '../../theme/app_theme.dart';
@@ -21,9 +24,29 @@ class AppShell extends ConsumerStatefulWidget {
   ConsumerState<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends ConsumerState<AppShell> {
+class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver {
   int _tab = 0;
   int _expandAccountTick = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(ref.read(authProvider.notifier).refreshIfStale());
+      unawaited(ref.read(serversStateProvider.notifier).refreshIfStale());
+    }
+  }
 
   void _openAccount() {
     setState(() {

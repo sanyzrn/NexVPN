@@ -483,4 +483,12 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get probeKeptActive => 'بررسی منقضی شد — تونل فعال ماند.';
+
+  @override
+  String get sessionOfflineNote =>
+      'استفاده از نشست ذخیره‌شده — API فعلاً در دسترس نیست.';
+
+  @override
+  String get serversStaleNote =>
+      'نمایش فهرست ذخیره‌شده سرورها — تازه‌سازی ناموفق بود.';
 }

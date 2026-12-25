@@ -25,8 +25,8 @@ type HostLatencyRequest struct {
 	Concurrency int      `json:"concurrency,omitempty"`
 }
 
-// HostLatencyResult holds measured round-trip latency separate from cold
-// connection establishment time for a single proxy host.
+// HostLatencyResult holds measured round-trip latency separate from DNS,
+// TCP, TLS, auth, and cold connection establishment time for a single proxy host.
 type HostLatencyResult struct {
 	Host        string `json:"host"`
 	ResolvedIP  string `json:"resolved_ip,omitempty"`
@@ -34,6 +34,13 @@ type HostLatencyResult struct {
 	Status      string `json:"status"`
 	RTTMs       int64  `json:"rtt_ms,omitempty"`
 	EstablishMs int64  `json:"establish_ms,omitempty"`
+	DNSMs       *int64 `json:"dns_ms,omitempty"`
+	TCPMs       *int64 `json:"tcp_ms,omitempty"`
+	ProxyTLSMs  *int64 `json:"proxy_tls_ms,omitempty"`
+	ProxyAuthMs *int64 `json:"proxy_auth_ms,omitempty"`
+	TargetTLSMs int64  `json:"target_tls_ms,omitempty"`
+	HTTPMs      int64  `json:"http_ms,omitempty"`
+	WarmRTTMs   *int64 `json:"warm_rtt_ms,omitempty"`
 	TotalMs     int64  `json:"total_ms,omitempty"`
 	RTTIsWarm   bool   `json:"rtt_is_warm,omitempty"`
 	HTTPStatus  int    `json:"http_status,omitempty"`
@@ -77,7 +84,9 @@ func ProbeHostLatency(
 	if dnsTimeout > 2200*time.Millisecond {
 		dnsTimeout = 2200 * time.Millisecond
 	}
+	dnsStart := time.Now()
 	resolvedIP := ResolveHostIPv4(ctx, host, dnsTimeout)
+	res.DNSMs = int64Ptr(time.Since(dnsStart).Milliseconds())
 	dialHost := host
 	if resolvedIP != "" {
 		dialHost = resolvedIP
@@ -92,7 +101,9 @@ func ProbeHostLatency(
 	}
 
 	dialer := &net.Dialer{}
+	tcpStart := time.Now()
 	rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(dialHost, strconv.Itoa(port)))
+	res.TCPMs = int64Ptr(time.Since(tcpStart).Milliseconds())
 	if err != nil {
 		pr := classifyError(ctx, ProbeResult{Target: targetAddr}, err)
 		res.Status = pr.Status
@@ -106,20 +117,24 @@ func ProbeHostLatency(
 	}
 
 	// Strict TLS handshake pinned to the original proxy hostname (never IP).
+	tlsStart := time.Now()
 	pTLS := tls.Client(rawConn, &tls.Config{
 		ServerName: host,
 		MinVersion: tls.VersionTLS12,
 		RootCAs:    probeRootCAs,
 	})
 	if err := pTLS.HandshakeContext(ctx); err != nil {
+		res.ProxyTLSMs = int64Ptr(time.Since(tlsStart).Milliseconds())
 		pr := classifyError(ctx, ProbeResult{Target: targetAddr}, err)
 		res.Status = pr.Status
 		res.Error = pr.Error
 		res.TotalMs = time.Since(totalStart).Milliseconds()
 		return res
 	}
+	res.ProxyTLSMs = int64Ptr(time.Since(tlsStart).Milliseconds())
 
 	// HTTP CONNECT + Basic proxy authentication.
+	authStart := time.Now()
 	var reqBuf strings.Builder
 	reqBuf.WriteString("CONNECT ")
 	reqBuf.WriteString(targetAddr)
@@ -134,6 +149,7 @@ func ProbeHostLatency(
 	}
 	reqBuf.WriteString("\r\n")
 	if _, err := pTLS.Write([]byte(reqBuf.String())); err != nil {
+		res.ProxyAuthMs = int64Ptr(time.Since(authStart).Milliseconds())
 		pr := classifyError(ctx, ProbeResult{Target: targetAddr}, err)
 		res.Status = pr.Status
 		res.Error = pr.Error
@@ -142,6 +158,7 @@ func ProbeHostLatency(
 	}
 	proxyReader := bufio.NewReader(pTLS)
 	connectResp, err := http.ReadResponse(proxyReader, &http.Request{Method: http.MethodConnect})
+	res.ProxyAuthMs = int64Ptr(time.Since(authStart).Milliseconds())
 	if err != nil {
 		pr := classifyError(ctx, ProbeResult{Target: targetAddr}, err)
 		res.Status = pr.Status
@@ -178,6 +195,9 @@ func ProbeHostLatency(
 	res.OK = probeRes.OK
 	res.Status = probeRes.Status
 	res.RTTMs = probeRes.RTTMs
+	res.TargetTLSMs = probeRes.TargetTLSMs
+	res.HTTPMs = probeRes.HTTPMs
+	res.WarmRTTMs = probeRes.WarmRTTMs
 	res.RTTIsWarm = probeRes.RTTIsWarm
 	res.TotalMs = probeRes.TotalMs
 	res.HTTPStatus = probeRes.HTTPStatus

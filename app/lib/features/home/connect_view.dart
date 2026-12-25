@@ -53,7 +53,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
 
     final existingNode = tunnel.node;
     if (existingNode != null) {
-      final servers = ref.read(serversProvider).asData?.value ?? const <ServerNode>[];
+      final servers = ref.read(serversStateProvider).nodes;
       final siblings = servers.where((s) => s.dcId == existingNode.dcId).toList(growable: false);
       await notifier.connect(existingNode, siblings: siblings);
       return;
@@ -172,6 +172,28 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                   key: const Key('openAccountButton'),
                   label: l.openSettingsAccount,
                   onPressed: widget.onOpenAccount,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (session != null && auth.sessionStale && auth.restoreFailed) ...[
+          AppCard(
+            child: Row(
+              children: [
+                Icon(Icons.cloud_off_outlined, size: 15, color: c.warn),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l.sessionOfflineNote,
+                    style: TextStyle(fontSize: 11, color: c.textSecondary),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SecondaryButton(
+                  label: l.retry,
+                  onPressed: () => ref.read(authProvider.notifier).retryRestore(),
                 ),
               ],
             ),

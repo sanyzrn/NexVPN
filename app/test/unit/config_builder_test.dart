@@ -49,7 +49,8 @@ void main() {
     final members = (proxy['outbounds'] as List).cast<String>();
     expect(members, <String>['ws-1', 'ws-2', 'ws-3']);
     expect(members, isNot(contains('direct')));
-    expect(proxy['interrupt_exist_connections'], isTrue);
+    expect(proxy['interrupt_exist_connections'], isFalse);
+    expect(proxy['tolerance'], 200);
     for (final tag in members) {
       final member = outbounds.firstWhere((o) => o['tag'] == tag);
       expect(member['type'], 'http');

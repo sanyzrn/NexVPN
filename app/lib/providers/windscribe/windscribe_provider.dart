@@ -75,8 +75,10 @@ class WindscribeProvider implements VpnProvider {
         captchaSolution: captchaSolution,
         captchaTrail: captchaTrail,
       );
-      final session = WindscribeModels.parseSession(json);
-      await _store.writeSessionAuthHash(session.sessionAuthHash);
+      final session = WindscribeModels.parseSession(json).copyWith(
+        lastVerifiedAt: DateTime.now().toUtc(),
+      );
+      await _store.writeCachedSession(session);
       _logger?.info('login ok user=${session.username} premium=${session.isPremium}');
       return LoginResult(outcome: LoginOutcome.authenticated, session: session);
     } on AppError catch (err) {
@@ -105,13 +107,21 @@ class WindscribeProvider implements VpnProvider {
     final hash = await _store.readSessionAuthHash();
     if (hash == null) return null;
     final json = await _client.getSession(hash);
-    return WindscribeModels.parseSession(json, fallbackSessionHash: hash);
+    final session = WindscribeModels.parseSession(json, fallbackSessionHash: hash).copyWith(
+      lastVerifiedAt: DateTime.now().toUtc(),
+    );
+    await _store.writeCachedSession(session);
+    return session;
   }
 
   @override
   Future<AuthSession> refreshSession(AuthSession session) async {
     final json = await _client.getSession(session.sessionAuthHash);
-    return WindscribeModels.parseSession(json, fallbackSessionHash: session.sessionAuthHash);
+    final refreshed = WindscribeModels.parseSession(json, fallbackSessionHash: session.sessionAuthHash).copyWith(
+      lastVerifiedAt: DateTime.now().toUtc(),
+    );
+    await _store.writeCachedSession(refreshed);
+    return refreshed;
   }
 
   @override

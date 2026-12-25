@@ -244,12 +244,106 @@ void main() {
     test('both approved hosts failing reports the network error', () async {
       final adapter = FakeAdapter((options) async => throw transportError(options));
       final dio = Dio()..httpClientAdapter = adapter;
-      final client = WindscribeApiClient(dio: dio);
+      final client = WindscribeApiClient(dio: dio, enableDynamicDiscovery: false);
       await expectLater(
         client.getBestLocation('session-hash'),
         throwsA(isA<AppError>().having((e) => e.code, 'code', AppErrorCode.network)),
       );
       expect(adapter.requests.length, 2);
+    });
+
+    test('POST login fails over on pre-send connection error and remembers working domain', () async {
+      final adapter = FakeAdapter((options) async {
+        if (options.uri.host == 'api.windscribe.com') {
+          throw transportError(options, type: DioExceptionType.connectionError);
+        }
+        return jsonResponse(<String, dynamic>{
+          'data': <String, dynamic>{'token': 'tok-backup'},
+        });
+      });
+      final dio = Dio()..httpClientAdapter = adapter;
+      final client = WindscribeApiClient(dio: dio, enableDynamicDiscovery: false);
+
+      final res = await client.loginToken(username: 'u', password: 'p');
+      expect(res.secureToken, 'tok-backup');
+      expect(adapter.requests.map((r) => r.uri.host).toList(), <String>[
+        'api.windscribe.com',
+        'api.totallyacdn.com',
+      ]);
+
+      // Subsequent request goes directly to the working backup domain first.
+      await client.getSession('session-hash');
+      expect(adapter.requests.last.uri.host, 'api.totallyacdn.com');
+    });
+
+    test('DoH TXT discovery resolves dynamic API domain when static hosts are blocked', () async {
+      final apiAdapter = FakeAdapter((options) async {
+        if (options.uri.host == 'api.windscribe.com' || options.uri.host == 'api.totallyacdn.com') {
+          throw transportError(options, type: DioExceptionType.connectionError);
+        }
+        if (options.uri.host == 'api.ws-dynamic.org') {
+          return jsonResponse(<String, dynamic>{
+            'data': <String, dynamic>{'session_auth_hash': 'h', 'username': 'tester'},
+          });
+        }
+        throw transportError(options);
+      });
+      final dohAdapter = FakeAdapter((options) async {
+        expect(options.uri.queryParameters['name'], 'dynamic-api-host.windscribe.com');
+        expect(options.uri.queryParameters['type'], 'TXT');
+        return jsonResponse(<String, dynamic>{
+          'Status': 0,
+          'Answer': <Map<String, dynamic>>[
+            <String, dynamic>{'type': 16, 'data': '"ws-dynamic.org"'},
+          ],
+        });
+      });
+      final client = WindscribeApiClient(
+        dio: Dio()..httpClientAdapter = apiAdapter,
+        dohDio: Dio()..httpClientAdapter = dohAdapter,
+      );
+
+      await client.getSession('h');
+      expect(apiAdapter.requests.map((r) => r.uri.host).toList(), <String>[
+        'api.windscribe.com',
+        'api.totallyacdn.com',
+        'api.ws-dynamic.org',
+      ]);
+      expect(client.activeExtraApiDomains, <String>['api.ws-dynamic.org', 'assets.ws-dynamic.org']);
+
+      // Subsequent call remembers the working dynamic domain first without re-querying DoH.
+      final dohCountBefore = dohAdapter.requests.length;
+      await client.getSession('h');
+      expect(apiAdapter.requests.last.uri.host, 'api.ws-dynamic.org');
+      expect(dohAdapter.requests.length, dohCountBefore);
+    });
+
+    test('validateDynamicBaseDomain rejects unsafe TXT payloads', () {
+      expect(WindscribeApiClient.validateDynamicBaseDomain('"ws-dynamic.org"'), 'ws-dynamic.org');
+      expect(WindscribeApiClient.validateDynamicBaseDomain('WS-Dynamic.Org.'), 'ws-dynamic.org');
+      expect(WindscribeApiClient.validateDynamicBaseDomain('"1.2.3.4"'), isNull);
+      expect(WindscribeApiClient.validateDynamicBaseDomain('"https://evil.org"'), isNull);
+      expect(WindscribeApiClient.validateDynamicBaseDomain('"evil.org/path"'), isNull);
+      expect(WindscribeApiClient.validateDynamicBaseDomain('"evil.org:8443"'), isNull);
+      expect(WindscribeApiClient.validateDynamicBaseDomain('"*.evil.org"'), isNull);
+      expect(WindscribeApiClient.validateDynamicBaseDomain('"localhost"'), isNull);
+      expect(WindscribeApiClient.validateDynamicBaseDomain('"router.local"'), isNull);
+      expect(WindscribeApiClient.validateDynamicBaseDomain('"api.ws-dynamic.org"'), isNull);
+      expect(WindscribeApiClient.validateDynamicBaseDomain('""'), isNull);
+    });
+
+    test('all static and dynamic hosts failing reports tlsError when cert fails', () async {
+      final adapter = FakeAdapter(
+        (options) async => throw transportError(options, type: DioExceptionType.badCertificate),
+      );
+      final client = WindscribeApiClient(
+        dio: Dio()..httpClientAdapter = adapter,
+        dynamicDomainResolver: () async => null,
+      );
+      await expectLater(
+        client.getSession('h'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', AppErrorCode.tlsError)),
+      );
     });
   });
 }

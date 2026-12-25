@@ -55,6 +55,7 @@ class SingboxConfigBuilder {
     required String username,
     required String password,
     List<String> siblingHostnames = const <String>[],
+    List<String> extraRemoteDomains = const <String>[],
     String? tunAddress,
     bool includeTun = true,
   }) {
@@ -74,10 +75,12 @@ class SingboxConfigBuilder {
         ? defaultTunAddress
         : tunAddress.trim();
 
-    final remoteDomains = <String>[
+    final remoteDomains = <String>{
       ...apiBypassDomains,
       ...connectivityCheckDomains,
-    ];
+      for (final d in extraRemoteDomains)
+        if (d.trim().isNotEmpty) d.trim().toLowerCase(),
+    }.toList(growable: false);
 
     final outbounds = <Map<String, dynamic>>[];
     if (hosts.length > 1) {
@@ -98,8 +101,10 @@ class SingboxConfigBuilder {
         'outbounds': memberTags,
         'url': 'https://cp.cloudflare.com/generate_204',
         'interval': '2m',
-        'tolerance': 150,
-        'interrupt_exist_connections': true,
+        'tolerance': 200,
+        // Preserve active connections during background re-ranking; dead
+        // connections fail quickly while new flows switch to the faster host.
+        'interrupt_exist_connections': false,
       });
     } else {
       final primary = hosts.isNotEmpty ? hosts.first : hostname.trim();
@@ -225,6 +230,7 @@ class SingboxConfigBuilder {
     required String username,
     required String password,
     List<String> siblingHostnames = const <String>[],
+    List<String> extraRemoteDomains = const <String>[],
     String? tunAddress,
     bool includeTun = true,
   }) =>
@@ -233,6 +239,7 @@ class SingboxConfigBuilder {
         username: username,
         password: password,
         siblingHostnames: siblingHostnames,
+        extraRemoteDomains: extraRemoteDomains,
         tunAddress: tunAddress,
         includeTun: includeTun,
       ));
@@ -245,12 +252,14 @@ class SingboxConfigBuilder {
     required String username,
     required String password,
     List<String> siblingHostnames = const <String>[],
+    List<String> extraRemoteDomains = const <String>[],
   }) =>
       buildJson(
         hostname: hostname,
         username: username,
         password: password,
         siblingHostnames: siblingHostnames,
+        extraRemoteDomains: extraRemoteDomains,
         includeTun: false,
       );
 }

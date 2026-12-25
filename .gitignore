@@ -27,6 +27,8 @@ app/windows/runner/Release/
 
 # Misc
 *.log
+log.txt
+log*.txt
 /tmp/
 
 # Tooling

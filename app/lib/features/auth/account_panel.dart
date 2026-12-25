@@ -58,6 +58,14 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
     if (session != null) {
       return Column(
         children: [
+          if (auth.sessionStale && auth.restoreFailed) ...[
+            ErrorBanner(
+              message: l.sessionOfflineNote,
+              actionLabel: l.retrySession,
+              onAction: () => ref.read(authProvider.notifier).retryRestore(),
+            ),
+            const SizedBox(height: 10),
+          ],
           Row(
             children: [
               Container(

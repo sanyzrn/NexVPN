@@ -56,6 +56,9 @@ class TunnelController {
     HostLatencyProber? latencyProber,
     void Function(List<HostLatencyEntry>)? onHostsMeasured,
     Map<String, HostLatencyEntry> Function()? latencySnapshot,
+    List<String> Function()? extraRemoteDomains,
+    void Function(AppError error)? onSessionFatal,
+    void Function(String reason)? onNetworkChanged,
     RedactedLogger? logger,
   })  : _provider = provider,
         _engine = engine,
@@ -64,6 +67,9 @@ class TunnelController {
         _latencyProber = latencyProber,
         _onHostsMeasured = onHostsMeasured,
         _latencySnapshot = latencySnapshot,
+        _extraRemoteDomains = extraRemoteDomains,
+        _onSessionFatal = onSessionFatal,
+        _onNetworkChanged = onNetworkChanged,
         _logger = logger {
     _eventSub = _engine.events.listen(_onEngineEvent);
   }
@@ -75,6 +81,9 @@ class TunnelController {
   final HostLatencyProber? _latencyProber;
   final void Function(List<HostLatencyEntry>)? _onHostsMeasured;
   final Map<String, HostLatencyEntry> Function()? _latencySnapshot;
+  final List<String> Function()? _extraRemoteDomains;
+  final void Function(AppError error)? _onSessionFatal;
+  final void Function(String reason)? _onNetworkChanged;
   final RedactedLogger? _logger;
 
   StreamSubscription<EngineEvent>? _eventSub;
@@ -113,6 +122,12 @@ class TunnelController {
   void _notify() => onChanged?.call();
 
   void _onEngineEvent(EngineEvent event) {
+    if (event.kind == 'network_changed') {
+      final reason = event.message ?? 'changed';
+      _logger?.info('network changed: $reason');
+      _onNetworkChanged?.call(reason);
+      return;
+    }
     if (event.kind == 'status') {
       final addr = event.tunAddress;
       if (addr != null && addr.isNotEmpty && event.state != 'stopped') {
@@ -186,6 +201,9 @@ class TunnelController {
     } on AppError catch (err) {
       if (gen != _opGen) return;
       await _safeStop();
+      if (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended) {
+        _onSessionFatal?.call(err);
+      }
       _fail(err);
       return;
     }
@@ -218,13 +236,17 @@ class TunnelController {
         if (gen != _opGen) return;
         // Pre-order siblings via lightweight direct probe (zero TUN) so the
         // fastest healthy host leads the urltest pool instead of stalling on a
-        // dead sibling.
+        // dead sibling. Only probe unfresh entries inside the top-6 pool.
         var ordered = candidates;
         if (_latencyProber != null) {
           final existing = _latencySnapshot?.call() ?? const <String, HostLatencyEntry>{};
-          final needProbe = candidates.any((n) => !(existing[n.hostname]?.isFresh() ?? false));
-          if (needProbe) {
-            final toProbe = candidates.take(6).map((c) => c.hostname).toList(growable: false);
+          final poolCandidates = candidates.take(6).toList(growable: false);
+          final toProbe = poolCandidates
+              .where((n) => !(existing[n.hostname]?.isFresh() ?? false))
+              .map((c) => c.hostname)
+              .toList(growable: false);
+          var merged = existing;
+          if (toProbe.isNotEmpty) {
             _logger?.info('probing ${toProbe.length} sibling host(s) for dc=${attempt.node.dcId}');
             final measured = await _latencyProber.probeHosts(
               hosts: toProbe,
@@ -245,31 +267,34 @@ class TunnelController {
                 } on AppError catch (refreshErr) {
                   if (gen != _opGen) return;
                   await _safeStop();
+                  if (isSessionFatal(refreshErr.code) || refreshErr.code == AppErrorCode.accountSuspended) {
+                    _onSessionFatal?.call(refreshErr);
+                  }
                   _fail(refreshErr);
                   return;
                 }
                 continue;
               }
-              final merged = <String, HostLatencyEntry>{
+              merged = <String, HostLatencyEntry>{
                 ...existing,
                 for (final m in measured) m.host: m,
               };
-              ordered = orderSiblingsByLatency(candidates, merged);
-              // Keep reachable hosts first and drop known unreachable ones only
-              // when at least one reachable sibling exists.
-              final reachableOnly = ordered
-                  .where((n) => merged[n.hostname]?.state == HostLatencyState.reachable)
-                  .toList(growable: false);
-              if (reachableOnly.isNotEmpty) {
-                ordered = reachableOnly;
-              } else if (measured.isNotEmpty &&
-                  measured.every((m) => m.state == HostLatencyState.unreachable)) {
-                lastError = const AppError(AppErrorCode.probeTimeout, detail: 'no reachable host in location');
-                break; // Move directly to fallback DC without touching TUN!
-              }
             }
-          } else {
-            ordered = orderSiblingsByLatency(candidates, existing);
+          }
+          ordered = orderSiblingsByLatency(candidates, merged);
+          final reachableOnly = ordered
+              .where((n) => merged[n.hostname]?.state == HostLatencyState.reachable)
+              .toList(growable: false);
+          final poolAllUnreachable = poolCandidates.isNotEmpty &&
+              poolCandidates.every((n) => merged[n.hostname]?.state == HostLatencyState.unreachable);
+          if (reachableOnly.isNotEmpty) {
+            ordered = reachableOnly;
+          } else if (poolAllUnreachable) {
+            lastError = const AppError(AppErrorCode.probeTimeout, detail: 'no reachable host in location');
+            if (i + 1 < maxDcAttempts) {
+              _logger?.warn('dc=${attempt.node.dcId} has no reachable hosts; trying fallback location');
+              break;
+            }
           }
         }
 
@@ -301,6 +326,9 @@ class TunnelController {
               credentials = await _loadCredentials(session, forceRefresh: true);
             } on AppError catch (refreshErr) {
               if (gen != _opGen) return;
+              if (isSessionFatal(refreshErr.code) || refreshErr.code == AppErrorCode.accountSuspended) {
+                _onSessionFatal?.call(refreshErr);
+              }
               _fail(refreshErr);
               return;
             }
@@ -345,18 +373,22 @@ class TunnelController {
     ProxyCredentials credentials,
     List<String> siblingHostnames,
   ) async {
+    final extraDomains = _extraRemoteDomains?.call() ?? const <String>[];
     final configJson = _configBuilder.buildJson(
       hostname: node.hostname,
       username: credentials.username,
       password: credentials.password,
       siblingHostnames: siblingHostnames,
+      extraRemoteDomains: extraDomains,
     );
     final probeConfigJson = _configBuilder.buildProbeJson(
       hostname: node.hostname,
       username: credentials.username,
       password: credentials.password,
       siblingHostnames: siblingHostnames,
+      extraRemoteDomains: extraDomains,
     );
+    final startWatch = Stopwatch()..start();
     _logger?.info('starting core for host=${node.hostname} pool=${siblingHostnames.length}');
     _intentionalStop = true;
     try {
@@ -368,15 +400,31 @@ class TunnelController {
       await _safeStop();
       return;
     }
+    final startElapsed = startWatch.elapsedMilliseconds;
+    final probeWatch = Stopwatch()..start();
     final result = await _engine.probe(
       targetHost: SingboxConfigBuilder.defaultProbeTarget,
-      timeoutMs: 5500,
+      timeoutMs: 7500,
       detailed: false,
     );
+    probeWatch.stop();
     if (gen != _opGen) return;
     _probe = result;
     _notify();
-    if (result.ok) return;
+    if (result.ok) {
+      _logger?.info(
+        'probe passed start=${startElapsed}ms probe=${probeWatch.elapsedMilliseconds}ms '
+        'establish=${result.establishMs ?? -1}ms target_tls=${result.targetTlsMs ?? -1}ms '
+        'http=${result.httpMs ?? -1}ms warm_rtt=${result.warmRttMs ?? -1}ms',
+      );
+      return;
+    }
+    final safeDetail = (result.error ?? '').trim();
+    _logger?.warn(
+      'probe failed status=${result.status.name} start=${startElapsed}ms '
+      'probe=${probeWatch.elapsedMilliseconds}ms establish=${result.establishMs ?? -1}ms '
+      'total=${result.totalMs ?? -1}ms${safeDetail.isNotEmpty ? ' err=$safeDetail' : ''}',
+    );
     throw _probeToError(result);
   }
 

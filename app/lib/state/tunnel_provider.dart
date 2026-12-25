@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/domain/app_error.dart';
 import '../core/domain/connection_state.dart';
 import '../core/domain/server_node.dart';
 import '../core/domain/tunnel_engine.dart';
+import '../core/domain/vpn_provider.dart';
 import '../engine/autopilot.dart';
 import '../engine/latency_service.dart';
 import '../engine/tunnel_controller.dart';
@@ -18,9 +20,238 @@ final serverCacheProvider = Provider<ServerCatalogCache>(
   (ref) => ServerCatalogCache(ref.watch(sharedPreferencesProvider)),
 );
 
+/// Stale-while-revalidate state for the account's server catalog.
+///
+/// Last-known-good cached servers stay visible and usable across offline
+/// restarts, blocked APIs, DNS/TLS errors, timeouts, and failed manual
+/// refreshes.
+class ServersState {
+  const ServersState({
+    this.nodes = const <ServerNode>[],
+    this.isLoading = false,
+    this.isRefreshing = false,
+    this.isStale = false,
+    this.lastUpdatedAt,
+    this.error,
+  });
+
+  final List<ServerNode> nodes;
+  final bool isLoading;
+  final bool isRefreshing;
+  final bool isStale;
+  final DateTime? lastUpdatedAt;
+  final AppError? error;
+
+  bool get hasNodes => nodes.isNotEmpty;
+
+  ServersState copyWith({
+    List<ServerNode>? nodes,
+    bool? isLoading,
+    bool? isRefreshing,
+    bool? isStale,
+    DateTime? lastUpdatedAt,
+    AppError? error,
+    bool clearError = false,
+  }) =>
+      ServersState(
+        nodes: nodes ?? this.nodes,
+        isLoading: isLoading ?? this.isLoading,
+        isRefreshing: isRefreshing ?? this.isRefreshing,
+        isStale: isStale ?? this.isStale,
+        lastUpdatedAt: lastUpdatedAt ?? this.lastUpdatedAt,
+        error: clearError ? null : (error ?? this.error),
+      );
+}
+
+class ServersNotifier extends Notifier<ServersState> {
+  int _loadGen = 0;
+  bool _disposed = false;
+  bool _refreshInFlight = false;
+  DateTime? _lastAutoRefresh;
+  static const Duration _autoRefreshCooldown = Duration(seconds: 15);
+
+  @override
+  ServersState build() {
+    ref.onDispose(() {
+      _disposed = true;
+      _loadGen++;
+    });
+    // Watch only account identity and entitlement fields so refreshing
+    // lastVerifiedAt/quota metadata never rebuilds the notifier or cancels
+    // an in-flight server list refresh.
+    final cacheIdentity = ref.watch(authProvider.select((s) {
+      final sess = s.session;
+      if (sess == null) return null;
+      final alc = [...sess.alc]..sort();
+      return '${sess.accountKey}|${sess.isPremium ? 1 : 0}|${sess.locHash}|${alc.join(',')}';
+    }));
+    final session = ref.read(authProvider).session;
+    if (cacheIdentity == null || session == null) {
+      return const ServersState();
+    }
+    final cache = ref.watch(serverCacheProvider);
+    final cached = cache.readEntry(session, allowStale: true);
+    if (cached != null) {
+      if (!cached.isFresh) {
+        final gen = ++_loadGen;
+        Future.microtask(() => _fetch(session, gen: gen, preserveExisting: true));
+      }
+      return ServersState(
+        nodes: cached.nodes,
+        isRefreshing: !cached.isFresh,
+        isStale: !cached.isFresh,
+        lastUpdatedAt: cached.cachedAt,
+      );
+    }
+    final gen = ++_loadGen;
+    Future.microtask(() => _fetch(session, gen: gen, preserveExisting: false));
+    return const ServersState(isLoading: true);
+  }
+
+  Future<List<ServerNode>> _fetch(
+    AuthSession session, {
+    required int gen,
+    required bool preserveExisting,
+  }) async {
+    if (_disposed || gen != _loadGen) return state.nodes;
+    _refreshInFlight = true;
+    final provider = ref.read(vpnProviderProvider);
+    final cache = ref.read(serverCacheProvider);
+    final logger = ref.read(loggerProvider);
+    try {
+      final nodes = await provider.fetchServers(session);
+      if (_disposed || gen != _loadGen) return state.nodes;
+      if (nodes.isNotEmpty) {
+        await cache.writeServers(session, nodes);
+        final now = DateTime.now();
+        state = ServersState(
+          nodes: nodes,
+          isLoading: false,
+          isRefreshing: false,
+          isStale: false,
+          lastUpdatedAt: now,
+        );
+        return nodes;
+      }
+      // Never replace a good cached list with an empty response.
+      if (preserveExisting && state.nodes.isNotEmpty) {
+        logger.warn('server list refresh returned empty; keeping cached servers');
+        state = state.copyWith(
+          isLoading: false,
+          isRefreshing: false,
+          isStale: true,
+          error: const AppError(AppErrorCode.serverUnavailable),
+        );
+        return state.nodes;
+      }
+      state = const ServersState(
+        error: AppError(AppErrorCode.serverUnavailable),
+      );
+      return const <ServerNode>[];
+    } on AppError catch (err) {
+      if (_disposed || gen != _loadGen) return state.nodes;
+      if (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended) {
+        unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
+        return const <ServerNode>[];
+      }
+      final fallback = state.nodes.isNotEmpty
+          ? state.nodes
+          : (cache.readEntry(session, allowStale: true)?.nodes ?? const <ServerNode>[]);
+      if (fallback.isNotEmpty) {
+        logger.warn('server list refresh failed (${err.code.name}); keeping cached servers');
+        state = state.copyWith(
+          nodes: fallback,
+          isLoading: false,
+          isRefreshing: false,
+          isStale: true,
+          error: err,
+        );
+        return fallback;
+      }
+      state = ServersState(error: err);
+      return const <ServerNode>[];
+    } catch (_) {
+      if (_disposed || gen != _loadGen) return state.nodes;
+      final fallback = state.nodes.isNotEmpty
+          ? state.nodes
+          : (cache.readEntry(session, allowStale: true)?.nodes ?? const <ServerNode>[]);
+      if (fallback.isNotEmpty) {
+        state = state.copyWith(
+          nodes: fallback,
+          isLoading: false,
+          isRefreshing: false,
+          isStale: true,
+          error: const AppError(AppErrorCode.network),
+        );
+        return fallback;
+      }
+      state = const ServersState(error: AppError(AppErrorCode.network));
+      return const <ServerNode>[];
+    } finally {
+      if (gen == _loadGen) {
+        _refreshInFlight = false;
+      }
+    }
+  }
+
+  /// Manual refresh that NEVER clears the existing last-known-good cache
+  /// before fetching. On failure, cached servers remain visible and usable.
+  Future<List<ServerNode>> refresh() async {
+    final session = ref.read(authProvider).session;
+    if (session == null) return const <ServerNode>[];
+    final gen = ++_loadGen;
+    final hasExisting = state.nodes.isNotEmpty;
+    state = state.copyWith(
+      isLoading: !hasExisting,
+      isRefreshing: hasExisting,
+      clearError: true,
+    );
+    return _fetch(session, gen: gen, preserveExisting: hasExisting);
+  }
+
+  /// Automatic non-destructive refresh when connectivity returns (tunnel
+  /// established, app resumed, or network switched).
+  Future<void> refreshIfStale({bool force = false}) async {
+    final session = ref.read(authProvider).session;
+    if (session == null || _refreshInFlight) return;
+    if (!state.isStale && state.nodes.isNotEmpty && !force) return;
+    final now = DateTime.now();
+    if (!force &&
+        _lastAutoRefresh != null &&
+        now.difference(_lastAutoRefresh!) < _autoRefreshCooldown) {
+      return;
+    }
+    _lastAutoRefresh = now;
+    await refresh();
+  }
+
+  /// Ensures callers like Autopilot have nodes (returning fresh/cached nodes
+  /// immediately or awaiting one bounded fetch when cache is empty).
+  Future<List<ServerNode>> ensureLoaded() async {
+    if (state.nodes.isNotEmpty) return state.nodes;
+    final session = ref.read(authProvider).session;
+    if (session == null) return const <ServerNode>[];
+    final cached = ref.read(serverCacheProvider).readEntry(session, allowStale: true);
+    if (cached != null && cached.nodes.isNotEmpty) {
+      state = ServersState(
+        nodes: cached.nodes,
+        isStale: !cached.isFresh,
+        lastUpdatedAt: cached.cachedAt,
+      );
+      return cached.nodes;
+    }
+    return refresh();
+  }
+}
+
+final serversStateProvider = NotifierProvider<ServersNotifier, ServersState>(
+  ServersNotifier.new,
+);
+
 class TunnelNotifier extends Notifier<TunnelSnapshot> {
   late TunnelController controller;
   bool _disposed = false;
+  TunnelState? _lastState;
 
   @override
   TunnelSnapshot build() {
@@ -36,13 +267,40 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
         }
       },
       latencySnapshot: () => _disposed ? const <String, HostLatencyEntry>{} : ref.read(latencyProvider).byHost,
+      extraRemoteDomains: () => ref.read(apiClientProvider).activeExtraApiDomains,
+      onSessionFatal: (err) {
+        if (!_disposed) {
+          unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
+        }
+      },
+      onNetworkChanged: (reason) {
+        if (_disposed) return;
+        ref.read(latencyProvider.notifier).markAllStale();
+        ref.read(apiClientProvider).resetWorkingDomain();
+        if (reason != 'lost') {
+          unawaited(ref.read(authProvider.notifier).refreshIfStale());
+          unawaited(ref.read(serversStateProvider.notifier).refreshIfStale());
+        }
+      },
       logger: ref.watch(loggerProvider),
     );
     controller.onChanged = () {
       if (_disposed) return;
       final snap = controller.snapshot;
+      final prevState = _lastState;
+      _lastState = snap.state;
       if (snap.state == TunnelState.connected && snap.node != null) {
-        unawaited(ref.read(serverCacheProvider).writeLastConnectedDcId(snap.node!.dcId));
+        final session = ref.read(authProvider).session;
+        unawaited(ref.read(serverCacheProvider).writeLastConnectedDcId(
+              snap.node!.dcId,
+              session: session,
+            ));
+        // Once the VPN tunnel is up, Windscribe API is reachable even on ISPs
+        // that block direct access — refresh stale session & server cache now.
+        if (prevState != TunnelState.connected) {
+          unawaited(ref.read(authProvider.notifier).refreshIfStale());
+          unawaited(ref.read(serversStateProvider.notifier).refreshIfStale());
+        }
       }
       state = snap;
     };
@@ -80,16 +338,11 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     final provider = ref.read(vpnProviderProvider);
     final store = ref.read(credentialStoreProvider);
 
-    List<ServerNode> servers;
-    try {
-      servers = await ref.read(serversProvider.future);
-    } catch (_) {
-      servers = cache.readServers(session, allowStale: true) ?? const <ServerNode>[];
-    }
+    final servers = await ref.read(serversStateProvider.notifier).ensureLoaded();
     if (servers.where((n) => !n.locked).isEmpty) return false;
 
     // BestLocation API is strictly a hint with a tight 2.5s budget + 5m cache.
-    int? apiBestDcId = cache.readCachedBestDcId();
+    int? apiBestDcId = cache.readCachedBestDcId(session: session);
     if (apiBestDcId == null) {
       try {
         final best = await provider
@@ -97,7 +350,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
             .timeout(const Duration(milliseconds: 2500));
         if (best != null && best.dcId > 0) {
           apiBestDcId = best.dcId;
-          unawaited(cache.writeCachedBestDcId(best.dcId));
+          unawaited(cache.writeCachedBestDcId(best.dcId, session: session));
         }
       } catch (_) {}
     }
@@ -107,7 +360,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       servers: servers,
       latencyByHost: existingLatency,
       apiBestDcId: apiBestDcId,
-      lastConnectedDcId: cache.readLastConnectedDcId(),
+      lastConnectedDcId: cache.readLastConnectedDcId(session: session),
       maxCandidates: 6,
     );
     if (shortlist.isEmpty) return false;
@@ -123,21 +376,36 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     Map<String, HostLatencyEntry> mergedLatency = existingLatency;
     if (toProbe.isNotEmpty) {
       try {
-        final creds = await store.readProxyCredentials() ??
+        var creds = await store.readProxyCredentials() ??
             await provider.fetchProxyCredentials(session);
         logger.info('autopilot probing ${toProbe.length} candidate location(s)');
-        final measured = await ref.read(latencyProberProvider).probeHosts(
+        var measured = await ref.read(latencyProberProvider).probeHosts(
               hosts: toProbe,
               credentials: creds,
               timeoutMs: 3200,
               concurrency: 6,
             );
+        if (measured.isNotEmpty && measured.every((e) => e.state == HostLatencyState.authError)) {
+          logger.warn('autopilot probe returned 407; refreshing credentials once');
+          creds = await provider.fetchProxyCredentials(session);
+          measured = await ref.read(latencyProberProvider).probeHosts(
+                hosts: toProbe,
+                credentials: creds,
+                timeoutMs: 3200,
+                concurrency: 6,
+              );
+        }
         if (measured.isNotEmpty) {
           ref.read(latencyProvider.notifier).recordEntries(measured);
           mergedLatency = <String, HostLatencyEntry>{
             ...existingLatency,
             for (final e in measured) e.host: e,
           };
+        }
+      } on AppError catch (err) {
+        if (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended) {
+          unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
+          return false;
         }
       } catch (_) {}
     }
@@ -177,27 +445,3 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
 final tunnelProvider = NotifierProvider<TunnelNotifier, TunnelSnapshot>(
   TunnelNotifier.new,
 );
-
-/// Cached server list for the signed-in session (6h TTL, instant load when
-/// available, refreshes automatically when account flags change or invalidated).
-final serversProvider = FutureProvider<List<ServerNode>>((ref) async {
-  final session = ref.watch(authProvider.select((s) => s.session));
-  if (session == null) return const <ServerNode>[];
-  final cache = ref.watch(serverCacheProvider);
-  final fresh = cache.readServers(session);
-  if (fresh != null && fresh.isNotEmpty) {
-    return fresh;
-  }
-  final provider = ref.watch(vpnProviderProvider);
-  try {
-    final nodes = await provider.fetchServers(session);
-    if (nodes.isNotEmpty) {
-      unawaited(cache.writeServers(session, nodes));
-    }
-    return nodes;
-  } catch (err) {
-    final stale = cache.readServers(session, allowStale: true);
-    if (stale != null && stale.isNotEmpty) return stale;
-    rethrow;
-  }
-});

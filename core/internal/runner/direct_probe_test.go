@@ -119,6 +119,9 @@ func TestProbeHostLatencyAndBatch(t *testing.T) {
 	if !okRes.RTTIsWarm || okRes.RTTMs < 0 || okRes.TotalMs < okRes.RTTMs {
 		t.Fatalf("unexpected latency breakdown: %+v", okRes)
 	}
+	if okRes.DNSMs == nil || okRes.TCPMs == nil || okRes.ProxyTLSMs == nil || okRes.ProxyAuthMs == nil || okRes.WarmRTTMs == nil {
+		t.Fatalf("expected separated phase timings on direct probe, got %+v", okRes)
+	}
 
 	// Untrusted proxy cert must be rejected strictly (never bypassed).
 	untrustedPort, closeUntrusted := startTestConnectProxy(t, "u", "p", leafCert)
@@ -187,5 +190,59 @@ func TestValidateServiceConfigPolicy(t *testing.T) {
 		if err := ValidateServiceConfig(tc.cfg); err == nil {
 			t.Errorf("case %q: expected policy rejection, got nil", tc.name)
 		}
+	}
+}
+
+func TestResolveHostIPv4RejectsSinkholeFallsBackToDoHAndKeepsStaleCache(t *testing.T) {
+	ClearProxyIPCache()
+	prevLookup := lookupIPv4
+	prevDoH := lookupDoHIPv4
+	defer func() {
+		lookupIPv4 = prevLookup
+		lookupDoHIPv4 = prevDoH
+		ClearProxyIPCache()
+	}()
+
+	// Private/sinkhole IP (e.g. ISP sinkhole 10.10.34.36) must never be cached.
+	RememberProxyIP("sink.invalid", "10.10.34.36")
+	if _, ok := LastKnownProxyIP("sink.invalid"); ok {
+		t.Fatal("expected sinkhole/private IP to be rejected from cache")
+	}
+
+	// OS DNS returns only ISP sinkhole IPs; DoH fallback recovers public IPv4.
+	var dohCalls atomic.Int32
+	lookupIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return []netip.Addr{
+			netip.MustParseAddr("10.10.34.36"),
+			netip.MustParseAddr("100.64.0.10"),
+			netip.MustParseAddr("192.168.1.1"),
+		}, nil
+	}
+	lookupDoHIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		dohCalls.Add(1)
+		return []netip.Addr{netip.MustParseAddr("203.0.113.77")}, nil
+	}
+	got := ResolveHostIPv4(context.Background(), "sink.invalid", 2*time.Second)
+	if got != "203.0.113.77" {
+		t.Fatalf("expected DoH public IPv4 recovery, got %q", got)
+	}
+	if dohCalls.Load() != 1 {
+		t.Fatalf("expected 1 DoH call, got %d", dohCalls.Load())
+	}
+
+	// Network change marks cache stale without wiping last-known-good IPv4.
+	MarkProxyIPCacheStale()
+	var osCalls atomic.Int32
+	lookupIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		osCalls.Add(1)
+		return []netip.Addr{netip.MustParseAddr("10.10.34.36")}, nil
+	}
+	// Still returns last-known-good public IPv4 even when new ISP returns sinkhole.
+	gotAfterSwitch := ResolveHostIPv4(context.Background(), "sink.invalid", 2*time.Second)
+	if gotAfterSwitch != "203.0.113.77" {
+		t.Fatalf("expected stale real IPv4 fallback after network switch, got %q", gotAfterSwitch)
+	}
+	if osCalls.Load() != 1 {
+		t.Fatalf("expected fresh OS lookup after MarkProxyIPCacheStale, got %d", osCalls.Load())
 	}
 }

@@ -61,6 +61,25 @@ object TunnelBridge {
         )
     }
 
+    fun onLifecycle(stage: String, detail: String = "") {
+        emitEvent(
+            hashMapOf(
+                "event" to "lifecycle",
+                "stage" to stage,
+                "message" to detail,
+            ),
+        )
+    }
+
+    fun onNetworkChanged(reason: String) {
+        emitEvent(
+            hashMapOf(
+                "event" to "network_changed",
+                "message" to reason,
+            ),
+        )
+    }
+
     fun onStarted() {
         running = true
         mainHandler.post {

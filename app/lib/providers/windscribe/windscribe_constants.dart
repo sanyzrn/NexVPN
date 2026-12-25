@@ -1,5 +1,6 @@
 /// Public client constants verified from
-/// `Windscribe/browser-extension-mv3/src/utils/constants.ts`.
+/// `Windscribe/browser-extension-mv3/src/utils/constants.ts` and
+/// `Windscribe/browser-extension-mv3/src/api/doh.ts`.
 class WindscribeConstants {
   WindscribeConstants._();
 
@@ -8,6 +9,12 @@ class WindscribeConstants {
   static const String platform = 'chrome';
   static const int sessionTypeId = 2;
   static const int proxyPort = 443;
+
+  /// Primary and static backup base domains (official browser extension).
+  static const List<String> baseDomains = <String>[
+    'windscribe.com',
+    'totallyacdn.com',
+  ];
 
   /// Exact verified API hosts (primary first, then static backup).
   static const List<String> apiHosts = <String>[
@@ -21,8 +28,23 @@ class WindscribeConstants {
     'assets.totallyacdn.com',
   ];
 
-  /// Dynamic DNS-discovered API domains are disabled in v1.
-  static const bool allowDynamicApiDiscovery = false;
+  /// Official TXT record queried via strict-TLS DoH to discover Windscribe's
+  /// active dynamic API base domain when static domains are blocked.
+  /// (Source: `Windscribe/browser-extension-mv3/src/utils/constants.ts`.)
+  static const String dynamicApiTxtRecord = 'dynamic-api-host.windscribe.com';
+
+  /// Public strict-TLS DNS-over-HTTPS JSON endpoints used solely to resolve
+  /// [dynamicApiTxtRecord].
+  static const List<String> dohTxtEndpoints = <String>[
+    'https://cloudflare-dns.com/dns-query',
+    'https://1.1.1.1/dns-query',
+    'https://1.0.0.1/dns-query',
+    'https://dns.google/resolve',
+    'https://8.8.8.8/resolve',
+  ];
+
+  static const bool allowDynamicApiDiscovery = true;
+  static const Duration dynamicDomainTtl = Duration(minutes: 30);
 
   /// API error codes mapped to typed application errors.
   static const int errorSessionCreate = 700;

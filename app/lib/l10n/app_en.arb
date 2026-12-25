@@ -172,5 +172,7 @@
   "measureLatency": "Ping",
   "stopMeasuring": "Stop",
   "latencyUnreachable": "Unreach.",
-  "probeKeptActive": "Check timed out — tunnel stayed active."
+  "probeKeptActive": "Check timed out — tunnel stayed active.",
+  "sessionOfflineNote": "Using saved session — API unreachable right now.",
+  "serversStaleNote": "Showing saved server list — refresh failed."
 }

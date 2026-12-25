@@ -33,6 +33,13 @@ class AndroidTunnelEngine implements TunnelEngine {
           final state = map['state']?.toString();
           final message = map['message']?.toString();
           final tunAddr = map['tun_address']?.toString();
+          if (kind == 'lifecycle') {
+            final stage = (map['stage'] ?? '').toString();
+            if (stage.isNotEmpty) {
+              _logger?.info('android [$stage]${message != null && message.isNotEmpty ? ' $message' : ''}');
+            }
+            return;
+          }
           if (state == 'stopped' && _stopping) return;
           AppError? error;
           if (kind == 'error') {
