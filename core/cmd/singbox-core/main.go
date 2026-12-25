@@ -34,13 +34,14 @@ import (
 )
 
 type event struct {
-	Event      string              `json:"event"`
-	State      string              `json:"state,omitempty"`
-	Code       string              `json:"code,omitempty"`
-	Message    string              `json:"message,omitempty"`
-	TunAddress string              `json:"tun_address,omitempty"`
-	Replaced   bool                `json:"replaced,omitempty"`
-	Probe      *runner.ProbeResult `json:"probe,omitempty"`
+	Event      string                    `json:"event"`
+	State      string                    `json:"state,omitempty"`
+	Code       string                    `json:"code,omitempty"`
+	Message    string                    `json:"message,omitempty"`
+	TunAddress string                    `json:"tun_address,omitempty"`
+	Replaced   bool                      `json:"replaced,omitempty"`
+	Probe      *runner.ProbeResult       `json:"probe,omitempty"`
+	Latency    *runner.HostLatencyResult `json:"result,omitempty"`
 }
 
 var (
@@ -176,12 +177,55 @@ func runPrecheck(in io.Reader) int {
 	return 0
 }
 
-func parseArgs() (precheck bool, pipeName string) {
+func runProbeBatch(in io.Reader) int {
+	reader := bufio.NewReaderSize(in, 256*1024)
+	line, err := readConfigLine(reader)
+	if err != nil {
+		fail("config_missing", "no probe batch request received: "+err.Error())
+		return 2
+	}
+	var req runner.HostLatencyRequest
+	if err := json.Unmarshal([]byte(line), &req); err != nil {
+		fail("config_invalid", "invalid probe batch request: "+err.Error())
+		return 2
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Closing stdin cancels in-flight probes immediately.
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			_, rErr := reader.Read(buf)
+			if rErr != nil {
+				cancel()
+				return
+			}
+		}
+	}()
+
+	runner.ProbeHostsBatch(ctx, req, func(res runner.HostLatencyResult) {
+		rCopy := res
+		emit(event{Event: "host_latency", Latency: &rCopy})
+	})
+	emit(event{Event: "done"})
+	return 0
+}
+
+func parseArgs() (mode string, pipeName string) {
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--precheck":
-			precheck = true
+			mode = "precheck"
+		case "--probe-batch":
+			mode = "probe-batch"
+		case "--service":
+			mode = "service"
+		case "--install-service":
+			mode = "install-service"
+		case "--uninstall-service":
+			mode = "uninstall-service"
 		case "--pipe":
 			if i+1 < len(args) {
 				pipeName = args[i+1]
@@ -189,13 +233,33 @@ func parseArgs() (precheck bool, pipeName string) {
 			}
 		}
 	}
-	return precheck, pipeName
+	return mode, pipeName
 }
 
 func main() {
-	precheck, pipeName := parseArgs()
-	if precheck {
+	mode, pipeName := parseArgs()
+	switch mode {
+	case "precheck":
 		os.Exit(runPrecheck(os.Stdin))
+	case "probe-batch":
+		os.Exit(runProbeBatch(os.Stdin))
+	case "service":
+		if err := runServiceMain(); err != nil {
+			os.Exit(1)
+		}
+		return
+	case "install-service":
+		if err := installWindowsService(); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		return
+	case "uninstall-service":
+		if err := uninstallWindowsService(); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		return
 	}
 
 	var in io.Reader = os.Stdin
@@ -215,6 +279,11 @@ func main() {
 		if pipeName != "" {
 			fail("admin_required", "elevated pipe child does not have Administrator rights")
 			os.Exit(2)
+		}
+		// Prefer the installed privileged service (zero UAC prompts per connect);
+		// fall back seamlessly to the on-demand UAC relay for portable runs.
+		if handled, code := relayViaInstalledService(); handled {
+			os.Exit(code)
 		}
 		os.Exit(launchElevatedRelay())
 	}
