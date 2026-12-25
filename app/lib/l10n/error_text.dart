@@ -46,10 +46,14 @@ String localizeAppError(AppLocalizations l, AppErrorCode code) {
       return l.errorAdminRequired;
     case AppErrorCode.wintunMissing:
       return l.errorWintunMissing;
+    case AppErrorCode.tunCollision:
+      return l.errorTunCollision;
     case AppErrorCode.coreUnavailable:
       return l.errorCoreUnavailable;
     case AppErrorCode.coreStartFailed:
       return l.errorCoreStartFailed;
+    case AppErrorCode.coreExited:
+      return l.errorCoreExited;
     case AppErrorCode.storageError:
       return l.errorStorage;
     case AppErrorCode.unknown:

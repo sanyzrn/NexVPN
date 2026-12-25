@@ -88,6 +88,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
         final unlocked = servers.where((n) => !n.locked).toList();
         if (unlocked.isNotEmpty) node = unlocked.first;
       }
+      if (!mounted) return;
       if (node == null) {
         _snack(l.errorServerUnavailable);
         return;
@@ -102,9 +103,9 @@ class _ServersViewState extends ConsumerState<ServersView> {
         _snack(localizeAppError(l, result.error!.code));
       }
     } on AppError catch (err) {
-      _snack(localizeAppError(l, err.code));
+      if (mounted) _snack(localizeAppError(l, err.code));
     } catch (_) {
-      _snack(l.errorServerUnavailable);
+      if (mounted) _snack(l.errorServerUnavailable);
     } finally {
       if (mounted) setState(() => _bestBusy = false);
     }
@@ -138,14 +139,14 @@ class _ServersViewState extends ConsumerState<ServersView> {
       children: [
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
             children: [
               Row(
                 children: [
                   Expanded(
                     child: Text(
                       l.serversTitle,
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: c.text),
+                      style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: c.text),
                     ),
                   ),
                   SecondaryButton(
@@ -158,50 +159,52 @@ class _ServersViewState extends ConsumerState<ServersView> {
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               InkWell(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(11),
                 onTap: _bestBusy ? null : _useBestLocation,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   decoration: BoxDecoration(
                     color: c.infoDim,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(11),
                     border: Border.all(color: c.info.withValues(alpha: 0.3)),
                   ),
                   child: Row(
                     children: [
-                      Icon(Icons.auto_awesome, size: 16, color: c.info),
-                      const SizedBox(width: 10),
+                      Icon(Icons.auto_awesome, size: 15, color: c.info),
+                      const SizedBox(width: 9),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               l.bestLocation,
-                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text),
+                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
                             ),
                             const SizedBox(height: 1),
                             Text(
                               l.bestLocationSubtitle,
-                              style: TextStyle(fontSize: 11, color: c.textSecondary),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 10.5, color: c.textSecondary),
                             ),
                           ],
                         ),
                       ),
                       if (_bestBusy)
                         SizedBox(
-                          width: 16,
-                          height: 16,
+                          width: 15,
+                          height: 15,
                           child: CircularProgressIndicator(strokeWidth: 2, color: c.info),
                         )
                       else
-                        Icon(Icons.chevron_right, size: 18, color: c.info),
+                        Icon(Icons.chevron_right, size: 17, color: c.info),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               TextField(
                 controller: _searchController,
                 onChanged: (_) => setState(() {}),
@@ -210,9 +213,19 @@ class _ServersViewState extends ConsumerState<ServersView> {
                   hintText: l.serversSearchHint,
                   prefixIcon: Icon(Icons.search, size: 16, color: c.textMuted),
                   prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 20),
+                  suffixIcon: query.isNotEmpty
+                      ? IconButton(
+                          tooltip: l.clearSearch,
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {});
+                          },
+                          icon: Icon(Icons.close, size: 15, color: c.textMuted),
+                        )
+                      : null,
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Segmented<int>(
                 items: [
                   SegItem(0, l.filterAll),
@@ -222,7 +235,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
                 selected: _filter,
                 onChanged: (value) => setState(() => _filter = value),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               serversAsync.when(
                 loading: () => Padding(
                   padding: const EdgeInsets.symmetric(vertical: 24),
@@ -273,7 +286,6 @@ class _ServersViewState extends ConsumerState<ServersView> {
                     );
                   }
 
-                  // Group country -> datacenter -> nodes, preserving API order.
                   final countries = <String, Map<String, dynamic>>{};
                   for (final node in filtered) {
                     final key = '${node.countryCode}|${node.countryName}';
@@ -297,12 +309,12 @@ class _ServersViewState extends ConsumerState<ServersView> {
                     children: [
                       for (final entry in countries.entries)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.only(bottom: 7),
                           child: _CountryGroup(
                             countryCode: entry.value['code'] as String,
                             countryName: entry.value['name'] as String,
                             dcs: entry.value['dcs'] as Map<int, List<ServerNode>>,
-                            expanded: _expandedCountries.contains(entry.key),
+                            expanded: _expandedCountries.contains(entry.key) || query.isNotEmpty,
                             selectedDcId: _staged?.dcId,
                             activeDcId: tunnel.state == TunnelState.connected || tunnel.state == TunnelState.switching
                                 ? tunnel.node?.dcId
@@ -331,10 +343,10 @@ class _ServersViewState extends ConsumerState<ServersView> {
         ),
         if (_staged != null)
           Container(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+            padding: const EdgeInsets.fromLTRB(14, 9, 14, 10),
             decoration: BoxDecoration(
               color: c.shellBg,
-              border: Border(top: BorderSide(color: c.border)),
+              border: Border(top: BorderSide(color: c.borderStrong)),
             ),
             child: Row(
               children: [
@@ -346,7 +358,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
                         '${l.selectedServer}: ${_staged!.city}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
                       ),
                       const SizedBox(height: 1),
                       Directionality(
@@ -399,61 +411,77 @@ class _CountryGroup extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final totalHosts = dcs.values.fold<int>(0, (sum, list) => sum + list.length);
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
     return Container(
       decoration: BoxDecoration(
         color: c.surface,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(11),
         border: Border.all(color: c.border),
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           InkWell(
-            borderRadius: BorderRadius.circular(10),
             onTap: onToggle,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
               child: Row(
                 children: [
-                  Text(countryFlag(countryCode), style: const TextStyle(fontSize: 16)),
+                  CountryBadge(countryCode: countryCode, compact: true),
                   const SizedBox(width: 9),
                   Expanded(
                     child: Text(
                       countryName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text),
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
                     ),
                   ),
                   Text(
                     '$totalHosts',
-                    style: TextStyle(fontSize: 11, color: c.textMuted),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: c.textMuted,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                   const SizedBox(width: 4),
                   AnimatedRotation(
                     turns: expanded ? 0.5 : 0,
-                    duration: const Duration(milliseconds: 180),
-                    child: Icon(Icons.keyboard_arrow_down, size: 18, color: c.textMuted),
+                    duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 180),
+                    child: Icon(Icons.keyboard_arrow_down, size: 17, color: c.textMuted),
                   ),
                 ],
               ),
             ),
           ),
-          if (expanded)
-            for (final dc in dcs.entries)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                child: _DatacenterTile(
-                  city: dc.value.first.city.isEmpty ? dc.value.first.nick : dc.value.first.city,
-                  nick: dc.value.first.nick,
-                  hostCount: dc.value.length,
-                  health: dc.value.first.health,
-                  isPro: dc.value.first.isPro,
-                  locked: dc.value.every((n) => n.locked),
-                  selected: selectedDcId == dc.key,
-                  active: activeDcId == dc.key,
-                  onTap: () => onPickDc(dc.key, dc.value),
-                ),
-              ),
+          AnimatedSize(
+            duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: expanded
+                ? Column(
+                    children: [
+                      for (final dc in dcs.entries)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(9, 0, 9, 7),
+                          child: _DatacenterTile(
+                            city: dc.value.first.city.isEmpty ? dc.value.first.nick : dc.value.first.city,
+                            nick: dc.value.first.nick,
+                            hostCount: dc.value.length,
+                            health: dc.value.first.health,
+                            isPro: dc.value.first.isPro,
+                            locked: dc.value.every((n) => n.locked),
+                            selected: selectedDcId == dc.key,
+                            active: activeDcId == dc.key,
+                            onTap: () => onPickDc(dc.key, dc.value),
+                          ),
+                        ),
+                    ],
+                  )
+                : const SizedBox.shrink(),
+          ),
         ],
       ),
     );
@@ -491,7 +519,7 @@ class _DatacenterTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(8),
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
           color: selected ? c.accentDim : c.surfaceInset,
           borderRadius: BorderRadius.circular(8),
@@ -519,18 +547,18 @@ class _DatacenterTile extends StatelessWidget {
                           city,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
                         ),
                       ),
                       if (active) ...[
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 5),
                         Icon(Icons.check_circle, size: 13, color: c.accent),
                       ],
                     ],
                   ),
                   const SizedBox(height: 1),
                   Text(
-                    '$nick · $hostCount ${hostCount == 1 ? 'host' : 'hosts'}',
+                    '$nick · ${l.hostsCount(hostCount)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 10.5, color: c.textMuted),

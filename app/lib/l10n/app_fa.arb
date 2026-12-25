@@ -39,8 +39,10 @@
   "errorProbeFailed": "بررسی پروکسی ناموفق بود.",
   "errorAdminRequired": "برای تونل دسترسی مدیر لازم است.",
   "errorWintunMissing": "فایل WinTUN کنار هسته وجود ندارد.",
+  "errorTunCollision": "همه زیرشبکه‌های پیشنهادی تونل با آداپتورها یا مسیرهای فعلی تداخل داشتند.",
   "errorCoreUnavailable": "هسته VPN در این دستگاه در دسترس نیست.",
   "errorCoreStartFailed": "هسته VPN اجرا نشد.",
+  "errorCoreExited": "هسته VPN به‌طور غیرمنتظره متوقف شد.",
   "errorStorage": "دسترسی به حافظه امن ممکن نیست.",
   "errorUnknown": "خطایی رخ داد.",
   "stateNotConnected": "قطع",
@@ -129,5 +131,33 @@
   "licenseLabel": "مجوز: GPL-3.0-or-later",
   "unofficialNote": "کلاینت غیررسمی. وابسته به Windscribe نیست.",
   "adminHint": "NexVPN را با دسترسی مدیر اجرا کنید تا هسته بتواند رابط WinTUN بسازد.",
-  "probeTargetLabel": "هدف بررسی"
+  "probeTargetLabel": "هدف بررسی",
+  "latencyBreakdown": "تفکیک تأخیر",
+  "phaseDns": "DNS",
+  "phaseTcp": "TCP",
+  "phaseProxyTls": "TLS پروکسی",
+  "phaseProxyAuth": "احراز هویت",
+  "phaseTargetTls": "TLS مقصد",
+  "phaseHttp": "اولین HTTP",
+  "phaseSetup": "راه‌اندازی",
+  "phaseWarmRtt": "RTT گرم",
+  "phaseTotal": "کل سرد",
+  "tunnelAddress": "زیرشبکه تونل",
+  "reconnect": "اتصال مجدد",
+  "retrySession": "تلاش دوباره نشست",
+  "winMinimize": "کوچک‌سازی",
+  "winMaximize": "بزرگ‌سازی",
+  "winRestore": "بازگردانی",
+  "winClose": "بستن",
+  "toggleTheme": "تغییر پوسته",
+  "warmRttHint": "زمان رفت‌وبرگشت HTTP گرم روی اتصال فعال تونل",
+  "coldHttpHint": "زمان پاسخ اولین درخواست HTTP HEAD (بدون زمان راه‌اندازی)",
+  "clearSearch": "پاک کردن جستجو",
+  "checking": "در حال بررسی...",
+  "hostsCount": "{count} میزبان",
+  "@hostsCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  }
 }

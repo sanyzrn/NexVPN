@@ -24,10 +24,22 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
+  // Center initial compact window inside the primary monitor work area so
+  // there is no oversized flash before window_manager configures the frame.
+  RECT work_area{};
+  SystemParametersInfo(SPI_GETWORKAREA, 0, &work_area, 0);
+  const int initial_w = 404;
+  const int initial_h = 580;
+  int origin_x = work_area.left + ((work_area.right - work_area.left) - initial_w) / 2;
+  int origin_y = work_area.top + ((work_area.bottom - work_area.top) - initial_h) / 2;
+  if (origin_x < 0) origin_x = 40;
+  if (origin_y < 0) origin_y = 40;
+
   FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 720);
-  if (!window.Create(L"nexvpn", origin, size)) {
+  Win32Window::Point origin(static_cast<unsigned int>(origin_x),
+                            static_cast<unsigned int>(origin_y));
+  Win32Window::Size size(initial_w, initial_h);
+  if (!window.Create(L"NexVPN", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

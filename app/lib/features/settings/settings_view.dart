@@ -24,14 +24,23 @@ class SettingsView extends ConsumerWidget {
     final versionAsync = ref.watch(appVersionProvider);
     final session = auth.session;
 
+    final themeSummary = switch (settings.themeMode) {
+      ThemeMode.light => l.themeLight,
+      ThemeMode.dark => l.themeDark,
+      ThemeMode.system => l.themeSystem,
+    };
+    final langSummary =
+        settings.locale.languageCode == 'fa' ? l.languagePersian : l.languageEnglish;
+    final versionText = versionAsync.asData?.value ?? '0.1.0';
+
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       children: [
         Text(
           l.settingsTitle,
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: c.text),
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: c.text),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         if (session != null) ...[
           AppCard(
             child: Column(
@@ -43,13 +52,13 @@ class SettingsView extends ConsumerWidget {
                       height: 34,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        color: c.surfaceMuted,
+                        color: c.accentDim,
                         shape: BoxShape.circle,
-                        border: Border.all(color: c.border),
+                        border: Border.all(color: c.accentGlow),
                       ),
                       child: Text(
                         session.username.isEmpty ? '?' : session.username.substring(0, 1).toUpperCase(),
-                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text),
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.accent),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -66,7 +75,7 @@ class SettingsView extends ConsumerWidget {
                                     session.username,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: c.text),
+                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text),
                                   ),
                                 ),
                               ),
@@ -81,7 +90,9 @@ class SettingsView extends ConsumerWidget {
                           const SizedBox(height: 2),
                           Text(
                             l.sessionSecured,
-                            style: TextStyle(fontSize: 11, color: c.textMuted),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 10.5, color: c.textMuted),
                           ),
                         ],
                       ),
@@ -93,9 +104,9 @@ class SettingsView extends ConsumerWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                Divider(color: c.border, height: 1),
                 const SizedBox(height: 10),
+                Divider(color: c.border, height: 1),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
@@ -103,12 +114,20 @@ class SettingsView extends ConsumerWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           SectionLabel(l.dataUsed),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 2),
                           Text(
                             session.isUnlimited
                                 ? l.unlimited
-                                : l.quotaOf(formatBytes(session.trafficUsed), formatBytes(session.trafficMax)),
-                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text),
+                                : l.quotaOf(
+                                    '\u2066${formatBytes(session.trafficUsed)}\u2069',
+                                    '\u2066${formatBytes(session.trafficMax)}\u2069',
+                                  ),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.text,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
                           ),
                         ],
                       ),
@@ -123,16 +142,17 @@ class SettingsView extends ConsumerWidget {
               ],
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
         ],
-        AppCard(
+        CompactExpansion(
+          icon: Icons.palette_outlined,
+          title: l.appearance,
+          subtitle: '$themeSummary · $langSummary',
+          initiallyOpen: true,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SizedBox(height: 2),
-              SectionLabel(l.appearance),
-              const SizedBox(height: 8),
-              Text(l.theme, style: TextStyle(fontSize: 11.5, color: c.textSecondary)),
+              Text(l.theme, style: TextStyle(fontSize: 11, color: c.textSecondary)),
               const SizedBox(height: 5),
               Segmented<ThemeMode>(
                 items: [
@@ -143,8 +163,8 @@ class SettingsView extends ConsumerWidget {
                 selected: settings.themeMode,
                 onChanged: (mode) => ref.read(settingsProvider.notifier).setThemeMode(mode),
               ),
-              const SizedBox(height: 12),
-              Text(l.language, style: TextStyle(fontSize: 11.5, color: c.textSecondary)),
+              const SizedBox(height: 10),
+              Text(l.language, style: TextStyle(fontSize: 11, color: c.textSecondary)),
               const SizedBox(height: 5),
               Segmented<String>(
                 items: [
@@ -157,15 +177,18 @@ class SettingsView extends ConsumerWidget {
             ],
           ),
         ),
-        const SizedBox(height: 10),
-        AppCard(
+        const SizedBox(height: 8),
+        CompactExpansion(
+          icon: Icons.terminal_outlined,
+          title: l.diagnostics,
+          subtitle: l.logsTitle,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  SectionLabel(l.diagnostics),
-                  const Spacer(),
+                  Expanded(child: Text(l.redactedNote, style: TextStyle(fontSize: 10.5, color: c.textMuted))),
+                  const SizedBox(width: 8),
                   SecondaryButton(
                     label: l.copyLogs,
                     icon: Icons.copy,
@@ -185,7 +208,7 @@ class SettingsView extends ConsumerWidget {
                 width: double.infinity,
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: c.surfaceInset,
+                  color: c.shellBg,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: c.border),
                 ),
@@ -205,6 +228,9 @@ class SettingsView extends ConsumerWidget {
                         itemCount: lines.length,
                         itemBuilder: (context, index) {
                           final line = lines[lines.length - 1 - index];
+                          final color = line.contains('[ERROR]')
+                              ? c.danger
+                              : (line.contains('[WARN]') ? c.warn : c.textSecondary);
                           return Padding(
                             padding: const EdgeInsets.only(bottom: 3),
                             child: Text(
@@ -212,8 +238,8 @@ class SettingsView extends ConsumerWidget {
                               style: TextStyle(
                                 fontFamily: 'monospace',
                                 fontSize: 10,
-                                height: 1.3,
-                                color: c.textSecondary,
+                                height: 1.32,
+                                color: color,
                               ),
                             ),
                           );
@@ -223,38 +249,27 @@ class SettingsView extends ConsumerWidget {
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
-              Text(l.redactedNote, style: TextStyle(fontSize: 10.5, color: c.textMuted)),
             ],
           ),
         ),
-        const SizedBox(height: 10),
-        AppCard(
+        const SizedBox(height: 8),
+        CompactExpansion(
+          icon: Icons.info_outline,
+          title: l.about,
+          subtitle: l.versionLabel(versionText),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SectionLabel(l.about),
-              const SizedBox(height: 8),
-              versionAsync.when(
-                data: (version) => Text(
-                  l.versionLabel(version),
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
-                ),
-                loading: () => Text(
-                  l.versionLabel('0.1.0'),
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
-                ),
-                error: (_, _) => Text(
-                  l.versionLabel('0.1.0'),
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
-                ),
+              Text(
+                l.versionLabel(versionText),
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
               ),
               const SizedBox(height: 4),
               Text(l.licenseLabel, style: TextStyle(fontSize: 11.5, color: c.textSecondary)),
               const SizedBox(height: 4),
               Text(l.unofficialNote, style: TextStyle(fontSize: 11, color: c.textMuted)),
               if (Platform.isWindows) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [

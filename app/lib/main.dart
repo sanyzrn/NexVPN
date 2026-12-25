@@ -16,10 +16,12 @@ Future<void> main() async {
   if (!kIsWeb && Platform.isWindows) {
     await windowManager.ensureInitialized();
     const options = WindowOptions(
-      size: Size(420, 720),
-      minimumSize: Size(380, 600),
+      size: Size(404, 580),
+      minimumSize: Size(360, 480),
       center: true,
       title: 'NexVPN',
+      titleBarStyle: TitleBarStyle.hidden,
+      windowButtonVisibility: false,
     );
     await windowManager.waitUntilReadyToShow(options, () async {
       await windowManager.show();

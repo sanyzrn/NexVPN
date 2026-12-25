@@ -132,11 +132,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorWintunMissing => 'WinTUN is missing next to the core.';
 
   @override
+  String get errorTunCollision =>
+      'All candidate tunnel subnets conflicted with existing adapters or routes.';
+
+  @override
   String get errorCoreUnavailable =>
       'The VPN core is not available on this device.';
 
   @override
   String get errorCoreStartFailed => 'The VPN core could not start.';
+
+  @override
+  String get errorCoreExited => 'The VPN core stopped unexpectedly.';
 
   @override
   String get errorStorage => 'Cannot access secure storage.';
@@ -364,4 +371,81 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get probeTargetLabel => 'Probe target';
+
+  @override
+  String get latencyBreakdown => 'Latency breakdown';
+
+  @override
+  String get phaseDns => 'DNS';
+
+  @override
+  String get phaseTcp => 'TCP';
+
+  @override
+  String get phaseProxyTls => 'Proxy TLS';
+
+  @override
+  String get phaseProxyAuth => 'CONNECT / Auth';
+
+  @override
+  String get phaseTargetTls => 'Target TLS';
+
+  @override
+  String get phaseHttp => 'First HTTP';
+
+  @override
+  String get phaseSetup => 'Setup';
+
+  @override
+  String get phaseWarmRtt => 'Warm RTT';
+
+  @override
+  String get phaseTotal => 'Cold total';
+
+  @override
+  String get tunnelAddress => 'Tunnel subnet';
+
+  @override
+  String get reconnect => 'Reconnect';
+
+  @override
+  String get retrySession => 'Retry session';
+
+  @override
+  String get winMinimize => 'Minimize';
+
+  @override
+  String get winMaximize => 'Maximize';
+
+  @override
+  String get winRestore => 'Restore';
+
+  @override
+  String get winClose => 'Close';
+
+  @override
+  String get toggleTheme => 'Toggle theme';
+
+  @override
+  String get warmRttHint => 'Warm keep-alive HTTP RTT through the tunnel';
+
+  @override
+  String get coldHttpHint => 'First HTTP HEAD response time (excludes setup)';
+
+  @override
+  String get clearSearch => 'Clear search';
+
+  @override
+  String get checking => 'Checking...';
+
+  @override
+  String hostsCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'hosts',
+      one: 'host',
+    );
+    return '$count $_temp0';
+  }
 }

@@ -7,6 +7,7 @@ import 'l10n/generated/app_localizations.dart';
 import 'state/auth_controller.dart';
 import 'state/settings_controller.dart';
 import 'theme/app_theme.dart';
+import 'widgets/window_chrome.dart';
 
 class NexVpnApp extends ConsumerWidget {
   const NexVpnApp({super.key});
@@ -20,6 +21,8 @@ class NexVpnApp extends ConsumerWidget {
       theme: buildLightTheme(),
       darkTheme: buildDarkTheme(),
       themeMode: settings.themeMode,
+      themeAnimationDuration: const Duration(milliseconds: 220),
+      themeAnimationCurve: Curves.easeOutCubic,
       locale: settings.locale,
       supportedLocales: AppLocalizations.supportedLocales,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -37,12 +40,25 @@ class RootGate extends ConsumerWidget {
     final c = context.colors;
     if (auth.restoring) {
       return Scaffold(
-        backgroundColor: c.canvasBg,
-        body: Center(
-          child: SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
+        backgroundColor: c.shellBg,
+        body: SafeArea(
+          child: Column(
+            children: [
+              WindowChromeBar(
+                onThemeTap: () => ref
+                    .read(settingsProvider.notifier)
+                    .toggleTheme(MediaQuery.platformBrightnessOf(context)),
+              ),
+              Expanded(
+                child: Center(
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       );

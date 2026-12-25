@@ -257,22 +257,27 @@ void main() {
     expect(find.text('Connected'), findsNothing);
 
     // Connect through the orb with the fake engine.
+    // Use bounded pumps because the connected orb rotates its dashed ring continuously.
     await tester.tap(find.byKey(const Key('powerOrb')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Connected'), findsWidgets);
 
     // Switch to Settings and change theme to dark.
     await tester.tap(find.text('Settings'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text('Dark'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(app.themeMode, ThemeMode.dark);
     expect(Theme.of(tester.element(find.text('Settings').last)).brightness, Brightness.dark);
 
     // Switch language to Persian; the settings title becomes Persian and RTL.
     await tester.tap(find.text('فارسی'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('تنظیمات'), findsWidgets);
   });
 }

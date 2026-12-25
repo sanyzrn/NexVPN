@@ -332,6 +332,12 @@ abstract class AppLocalizations {
   /// **'WinTUN is missing next to the core.'**
   String get errorWintunMissing;
 
+  /// No description provided for @errorTunCollision.
+  ///
+  /// In en, this message translates to:
+  /// **'All candidate tunnel subnets conflicted with existing adapters or routes.'**
+  String get errorTunCollision;
+
   /// No description provided for @errorCoreUnavailable.
   ///
   /// In en, this message translates to:
@@ -343,6 +349,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The VPN core could not start.'**
   String get errorCoreStartFailed;
+
+  /// No description provided for @errorCoreExited.
+  ///
+  /// In en, this message translates to:
+  /// **'The VPN core stopped unexpectedly.'**
+  String get errorCoreExited;
 
   /// No description provided for @errorStorage.
   ///
@@ -781,6 +793,144 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Probe target'**
   String get probeTargetLabel;
+
+  /// No description provided for @latencyBreakdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Latency breakdown'**
+  String get latencyBreakdown;
+
+  /// No description provided for @phaseDns.
+  ///
+  /// In en, this message translates to:
+  /// **'DNS'**
+  String get phaseDns;
+
+  /// No description provided for @phaseTcp.
+  ///
+  /// In en, this message translates to:
+  /// **'TCP'**
+  String get phaseTcp;
+
+  /// No description provided for @phaseProxyTls.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy TLS'**
+  String get phaseProxyTls;
+
+  /// No description provided for @phaseProxyAuth.
+  ///
+  /// In en, this message translates to:
+  /// **'CONNECT / Auth'**
+  String get phaseProxyAuth;
+
+  /// No description provided for @phaseTargetTls.
+  ///
+  /// In en, this message translates to:
+  /// **'Target TLS'**
+  String get phaseTargetTls;
+
+  /// No description provided for @phaseHttp.
+  ///
+  /// In en, this message translates to:
+  /// **'First HTTP'**
+  String get phaseHttp;
+
+  /// No description provided for @phaseSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Setup'**
+  String get phaseSetup;
+
+  /// No description provided for @phaseWarmRtt.
+  ///
+  /// In en, this message translates to:
+  /// **'Warm RTT'**
+  String get phaseWarmRtt;
+
+  /// No description provided for @phaseTotal.
+  ///
+  /// In en, this message translates to:
+  /// **'Cold total'**
+  String get phaseTotal;
+
+  /// No description provided for @tunnelAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Tunnel subnet'**
+  String get tunnelAddress;
+
+  /// No description provided for @reconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnect'**
+  String get reconnect;
+
+  /// No description provided for @retrySession.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry session'**
+  String get retrySession;
+
+  /// No description provided for @winMinimize.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimize'**
+  String get winMinimize;
+
+  /// No description provided for @winMaximize.
+  ///
+  /// In en, this message translates to:
+  /// **'Maximize'**
+  String get winMaximize;
+
+  /// No description provided for @winRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore'**
+  String get winRestore;
+
+  /// No description provided for @winClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Close'**
+  String get winClose;
+
+  /// No description provided for @toggleTheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle theme'**
+  String get toggleTheme;
+
+  /// No description provided for @warmRttHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Warm keep-alive HTTP RTT through the tunnel'**
+  String get warmRttHint;
+
+  /// No description provided for @coldHttpHint.
+  ///
+  /// In en, this message translates to:
+  /// **'First HTTP HEAD response time (excludes setup)'**
+  String get coldHttpHint;
+
+  /// No description provided for @clearSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear search'**
+  String get clearSearch;
+
+  /// No description provided for @checking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking...'**
+  String get checking;
+
+  /// No description provided for @hostsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} {count, plural, =1{host} other{hosts}}'**
+  String hostsCount(int count);
 }
 
 class _AppLocalizationsDelegate

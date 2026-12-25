@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// Compact "Obsidian Signal & Jade Pulse" palette adapted from the
-/// NexVPN-Minimal-Compact demo.
+/// Compact "Obsidian Signal & Jade Pulse" palette adapted from
+/// NexVPN-Minimal-Compact.html.
 @immutable
 class AppColors extends ThemeExtension<AppColors> {
   const AppColors({
@@ -73,11 +73,11 @@ class AppColors extends ThemeExtension<AppColors> {
     surfaceHover: Color(0xFF1B1F25),
     surfaceMuted: Color(0xFF1E2229),
     surfaceInset: Color(0xFF0A0C0E),
-    border: Color(0x17FFFFFF),
-    borderStrong: Color(0x29FFFFFF),
+    border: Color(0x16FFFFFF),
+    borderStrong: Color(0x2BFFFFFF),
     text: Color(0xFFF3F5F7),
     textSecondary: Color(0xFFA6B0BC),
-    textMuted: Color(0xFF6C7684),
+    textMuted: Color(0xFF7B8594),
     accent: Color(0xFF2EE59D),
     accentDim: Color(0x222EE59D),
     accentGlow: Color(0x472EE59D),
@@ -109,16 +109,16 @@ class AppColors extends ThemeExtension<AppColors> {
     borderStrong: Color(0xFFC9CFD9),
     text: Color(0xFF111317),
     textSecondary: Color(0xFF4D5665),
-    textMuted: Color(0xFF7F8896),
+    textMuted: Color(0xFF697382),
     accent: Color(0xFF0E9F6E),
     accentDim: Color(0x1C0E9F6E),
     accentGlow: Color(0x3D0E9F6E),
     accentInk: Color(0xFFFFFFFF),
-    warn: Color(0xFFC67A0A),
+    warn: Color(0xFFB56E08),
     warnDim: Color(0x1FC67A0A),
-    danger: Color(0xFFD63D5E),
+    danger: Color(0xFFD13557),
     dangerDim: Color(0x1CD63D5E),
-    info: Color(0xFF1D7EC4),
+    info: Color(0xFF1874B8),
     infoDim: Color(0x1C1D7EC4),
     btnPrimaryBg: Color(0xFF111317),
     btnPrimaryText: Color(0xFFFFFFFF),
@@ -136,7 +136,38 @@ class AppColors extends ThemeExtension<AppColors> {
   @override
   AppColors lerp(ThemeExtension<AppColors>? other, double t) {
     if (other is! AppColors) return this;
-    return t < 0.5 ? this : other;
+    Color l(Color a, Color b) => Color.lerp(a, b, t)!;
+    return AppColors(
+      canvasBg: l(canvasBg, other.canvasBg),
+      shellBg: l(shellBg, other.shellBg),
+      surface: l(surface, other.surface),
+      surfaceHover: l(surfaceHover, other.surfaceHover),
+      surfaceMuted: l(surfaceMuted, other.surfaceMuted),
+      surfaceInset: l(surfaceInset, other.surfaceInset),
+      border: l(border, other.border),
+      borderStrong: l(borderStrong, other.borderStrong),
+      text: l(text, other.text),
+      textSecondary: l(textSecondary, other.textSecondary),
+      textMuted: l(textMuted, other.textMuted),
+      accent: l(accent, other.accent),
+      accentDim: l(accentDim, other.accentDim),
+      accentGlow: l(accentGlow, other.accentGlow),
+      accentInk: l(accentInk, other.accentInk),
+      warn: l(warn, other.warn),
+      warnDim: l(warnDim, other.warnDim),
+      danger: l(danger, other.danger),
+      dangerDim: l(dangerDim, other.dangerDim),
+      info: l(info, other.info),
+      infoDim: l(infoDim, other.infoDim),
+      btnPrimaryBg: l(btnPrimaryBg, other.btnPrimaryBg),
+      btnPrimaryText: l(btnPrimaryText, other.btnPrimaryText),
+      orbIdleA: l(orbIdleA, other.orbIdleA),
+      orbIdleB: l(orbIdleB, other.orbIdleB),
+      orbConnA: l(orbConnA, other.orbConnA),
+      orbConnB: l(orbConnB, other.orbConnB),
+      orbWarnA: l(orbWarnA, other.orbWarnA),
+      orbWarnB: l(orbWarnB, other.orbWarnB),
+    );
   }
 }
 
@@ -164,17 +195,29 @@ ThemeData _buildTheme(AppColors c, Brightness brightness) {
     useMaterial3: true,
     brightness: brightness,
     colorScheme: scheme,
-    scaffoldBackgroundColor: c.canvasBg,
+    scaffoldBackgroundColor: c.shellBg,
+    canvasColor: c.shellBg,
     fontFamily: 'Vazirmatn',
     visualDensity: VisualDensity.compact,
     splashFactory: NoSplash.splashFactory,
     extensions: <ThemeExtension<dynamic>>[c],
     dividerColor: c.border,
+    focusColor: c.accent.withValues(alpha: 0.14),
+    hoverColor: c.surfaceHover,
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: c.surfaceMuted,
+      contentTextStyle: TextStyle(color: c.text, fontSize: 12, fontFamily: 'Vazirmatn'),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: c.borderStrong),
+      ),
+    ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: c.surfaceInset,
       isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
       hintStyle: TextStyle(color: c.textMuted, fontSize: 12.5),
       labelStyle: TextStyle(color: c.textSecondary, fontSize: 12),
       enabledBorder: OutlineInputBorder(
@@ -183,7 +226,7 @@ ThemeData _buildTheme(AppColors c, Brightness brightness) {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
-        borderSide: BorderSide(color: c.borderStrong),
+        borderSide: BorderSide(color: c.accent, width: 1.2),
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),

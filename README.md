@@ -56,12 +56,23 @@ runtime; otherwise the app looks next to the exe, then in `core/bin/`.
 ## Running the Windows core manually
 
 `singbox-core.exe` reads the sing-box JSON config as the first line on
-stdin, then accepts commands:
+stdin, automatically selects a collision-free IPv4 `/30` TUN address
+checking live Windows network adapters (including WSL/Hyper-V/VPNs) and the
+IPv4 routing table (`GetIpForwardTable`), and retries up to 5 candidate
+subnets if WinTUN reports an address collision. After startup it accepts
+commands:
 
 ```
 probe [host] [timeoutMs]
+probe_diag [host] [timeoutMs]
 stop
 ```
+
+`probe` performs an authoritative TLS + HTTP HEAD check strictly through the
+`proxy` outbound, measuring cold `establish_ms`, `target_tls_ms`, `http_ms`,
+and (when keep-alive is supported) a warm second HEAD `warm_rtt_ms`.
+`probe_diag` adds per-phase timings (`dns_ms`, `tcp_ms`, `proxy_tls_ms`,
+`proxy_auth_ms`).
 
 It must run with Administrator rights so WinTUN can create the interface
 and change routes. Start it from an elevated shell, or run NexVPN from an
@@ -74,26 +85,34 @@ Output events are JSON lines on stdout (`status`, `probe`, `error`).
 
 ## Android
 
-The Flutter Android side is complete (MethodChannel `com.nexvpn/tunnel`:
-`start`, `stop`, `probe`). Native pieces:
+The Flutter Android side uses a MethodChannel (`com.nexvpn/tunnel`:
+`start`, `stop`, `probe` with optional `detailed` phase breakdown) and an
+EventChannel (`com.nexvpn/tunnel_events`) for lifecycle/revocation updates:
 
 - `app/android/app/src/main/kotlin/com/nexvpn/nexvpn/ProxyVpnService.kt`:
-  `VpnService` + libbox v1.14.4 `CommandServer`, foreground notification,
-  excludes the app's own package from the tunnel so the core's proxy sockets
-  and the Dart probe never loop back into the TUN.
-- `MainActivity.kt` / `TunnelBridge.kt`: VPN consent, MethodChannel, probe via
-  the `nexvpn-core.aar` helper (`ProbeProxyJSON`).
+  `VpnService` + libbox v1.14.4 `CommandServer`, initializes `Libbox.setup()`
+  in `noBackupFilesDir`, deletes libbox's transient `configuration.json`
+  snapshot immediately after starting and on shutdown, monitors default
+  network changes via `ConnectivityManager.NetworkCallback`, foreground
+  notification, and excludes the app's own package from the tunnel so the
+  core's proxy sockets and probe never loop back into the TUN.
+- `MainActivity.kt` / `TunnelBridge.kt`: VPN consent, MethodChannel +
+  EventChannel, and probe via the combined `nexvpn-core.aar` helper
+  (`io.nekohasekai.mobile.Mobile.probeProxyJSON` / `probeProxyDetailedJSON`).
 - Manifest: `allowBackup=false`, cleartext off, VPN service permission,
   foreground-service type `specialUse` (Android 14+).
-- `scripts/build_core_android.sh` generates `app/android/app/libs/libbox.aar`
-  and `nexvpn-core.aar` with gomobile; `scripts/build_android.sh` builds the
-  APK.
+- `scripts/build_core_android.ps1` (Windows) and `scripts/build_core_android.sh`
+  (Linux/macOS) generate a **single combined**
+  `app/android/app/libs/nexvpn-core.aar` containing both
+  `io.nekohasekai.libbox.*` and `io.nekohasekai.mobile.*` (avoids duplicate
+  `go.Seq` classes and duplicate `libgojni.so` runtimes). Passes
+  `-checklinkname=0` for sing-box's `pidfd_android.go` linkname workaround.
+- `scripts/build_android.ps1` / `scripts/build_android.sh` build the APK.
 
-**Status: unverified.** The AARs have not been generated and the Kotlin
-bridge has not been compiled or run on a device in this environment. The
-libbox v1.14.4 Java/Kotlin names used in `ProxyVpnService.kt` follow the
-Go source (`experimental/libbox/platform.go`, `command_server.go`, `tun.go`);
-adjust getter/iterator names if `gomobile bind` generates different ones.
+**Status:** Combined AAR (`nexvpn-core.aar`), Kotlin bridge, and release APK
+(`app/build/app/outputs/flutter-apk/app-release.apk`) build cleanly. Live
+Windscribe VPN tunnel connectivity on a physical Android device still requires
+device-level verification.
 
 ## Windscribe API notes (verified against the live API)
 

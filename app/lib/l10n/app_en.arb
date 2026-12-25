@@ -39,8 +39,10 @@
   "errorProbeFailed": "Proxy check failed.",
   "errorAdminRequired": "Administrator rights are required for the tunnel.",
   "errorWintunMissing": "WinTUN is missing next to the core.",
+  "errorTunCollision": "All candidate tunnel subnets conflicted with existing adapters or routes.",
   "errorCoreUnavailable": "The VPN core is not available on this device.",
   "errorCoreStartFailed": "The VPN core could not start.",
+  "errorCoreExited": "The VPN core stopped unexpectedly.",
   "errorStorage": "Cannot access secure storage.",
   "errorUnknown": "Something went wrong.",
   "stateNotConnected": "Not connected",
@@ -129,5 +131,33 @@
   "licenseLabel": "License: GPL-3.0-or-later",
   "unofficialNote": "Unofficial client. Not affiliated with Windscribe.",
   "adminHint": "Run NexVPN as Administrator so the core can create the WinTUN interface.",
-  "probeTargetLabel": "Probe target"
+  "probeTargetLabel": "Probe target",
+  "latencyBreakdown": "Latency breakdown",
+  "phaseDns": "DNS",
+  "phaseTcp": "TCP",
+  "phaseProxyTls": "Proxy TLS",
+  "phaseProxyAuth": "CONNECT / Auth",
+  "phaseTargetTls": "Target TLS",
+  "phaseHttp": "First HTTP",
+  "phaseSetup": "Setup",
+  "phaseWarmRtt": "Warm RTT",
+  "phaseTotal": "Cold total",
+  "tunnelAddress": "Tunnel subnet",
+  "reconnect": "Reconnect",
+  "retrySession": "Retry session",
+  "winMinimize": "Minimize",
+  "winMaximize": "Maximize",
+  "winRestore": "Restore",
+  "winClose": "Close",
+  "toggleTheme": "Toggle theme",
+  "warmRttHint": "Warm keep-alive HTTP RTT through the tunnel",
+  "coldHttpHint": "First HTTP HEAD response time (excludes setup)",
+  "clearSearch": "Clear search",
+  "checking": "Checking...",
+  "hostsCount": "{count} {count, plural, =1{host} other{hosts}}",
+  "@hostsCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  }
 }

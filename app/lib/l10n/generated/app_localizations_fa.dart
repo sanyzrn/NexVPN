@@ -130,10 +130,17 @@ class AppLocalizationsFa extends AppLocalizations {
   String get errorWintunMissing => 'فایل WinTUN کنار هسته وجود ندارد.';
 
   @override
+  String get errorTunCollision =>
+      'همه زیرشبکه‌های پیشنهادی تونل با آداپتورها یا مسیرهای فعلی تداخل داشتند.';
+
+  @override
   String get errorCoreUnavailable => 'هسته VPN در این دستگاه در دسترس نیست.';
 
   @override
   String get errorCoreStartFailed => 'هسته VPN اجرا نشد.';
+
+  @override
+  String get errorCoreExited => 'هسته VPN به‌طور غیرمنتظره متوقف شد.';
 
   @override
   String get errorStorage => 'دسترسی به حافظه امن ممکن نیست.';
@@ -362,4 +369,76 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get probeTargetLabel => 'هدف بررسی';
+
+  @override
+  String get latencyBreakdown => 'تفکیک تأخیر';
+
+  @override
+  String get phaseDns => 'DNS';
+
+  @override
+  String get phaseTcp => 'TCP';
+
+  @override
+  String get phaseProxyTls => 'TLS پروکسی';
+
+  @override
+  String get phaseProxyAuth => 'احراز هویت';
+
+  @override
+  String get phaseTargetTls => 'TLS مقصد';
+
+  @override
+  String get phaseHttp => 'اولین HTTP';
+
+  @override
+  String get phaseSetup => 'راه‌اندازی';
+
+  @override
+  String get phaseWarmRtt => 'RTT گرم';
+
+  @override
+  String get phaseTotal => 'کل سرد';
+
+  @override
+  String get tunnelAddress => 'زیرشبکه تونل';
+
+  @override
+  String get reconnect => 'اتصال مجدد';
+
+  @override
+  String get retrySession => 'تلاش دوباره نشست';
+
+  @override
+  String get winMinimize => 'کوچک‌سازی';
+
+  @override
+  String get winMaximize => 'بزرگ‌سازی';
+
+  @override
+  String get winRestore => 'بازگردانی';
+
+  @override
+  String get winClose => 'بستن';
+
+  @override
+  String get toggleTheme => 'تغییر پوسته';
+
+  @override
+  String get warmRttHint => 'زمان رفت‌وبرگشت HTTP گرم روی اتصال فعال تونل';
+
+  @override
+  String get coldHttpHint =>
+      'زمان پاسخ اولین درخواست HTTP HEAD (بدون زمان راه‌اندازی)';
+
+  @override
+  String get clearSearch => 'پاک کردن جستجو';
+
+  @override
+  String get checking => 'در حال بررسی...';
+
+  @override
+  String hostsCount(int count) {
+    return '$count میزبان';
+  }
 }
