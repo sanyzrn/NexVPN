@@ -34,7 +34,7 @@ void main() {
     final inbound = (config['inbounds'] as List).single as Map<String, dynamic>;
     expect(inbound['type'], 'tun');
     expect(inbound['tag'], 'tun-in');
-    expect(inbound['address'], <String>['172.19.0.1/30']);
+    expect(inbound['address'], <String>['172.26.142.1/30']);
     expect(inbound['mtu'], 1400);
     expect(inbound['auto_route'], isTrue);
     expect(inbound['strict_route'], isTrue);

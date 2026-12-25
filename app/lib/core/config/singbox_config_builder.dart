@@ -69,7 +69,9 @@ class SingboxConfigBuilder {
               <String, dynamic>{
                 'type': 'tun',
                 'tag': 'tun-in',
-                'address': <String>['172.19.0.1/30'],
+                // Avoid 172.19.0.0/20 (WSL vEthernet) and 172.19.127.x (Speedo),
+                // which already exist on some Windows hosts and make TUN setup fail.
+                'address': <String>['172.26.142.1/30'],
                 'mtu': 1400,
                 'auto_route': true,
                 'strict_route': true,
