@@ -135,6 +135,8 @@ class MainActivity : FlutterActivity() {
                 val map = hashMapOf<String, Any?>(
                     "ok" to obj.optBoolean("ok"),
                     "status" to obj.optString("status"),
+                    "phase" to if (obj.has("phase")) obj.optString("phase") else null,
+                    "port" to if (obj.has("port")) obj.optInt("port") else null,
                     "rtt_ms" to if (obj.has("rtt_ms")) obj.optLong("rtt_ms") else null,
                     "total_ms" to if (obj.has("total_ms")) obj.optLong("total_ms") else null,
                     "establish_ms" to if (obj.has("establish_ms")) obj.optLong("establish_ms") else null,

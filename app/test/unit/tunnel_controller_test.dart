@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nexvpn/core/config/singbox_config_builder.dart';
 import 'package:nexvpn/core/domain/app_error.dart';
 import 'package:nexvpn/core/domain/connection_state.dart';
 import 'package:nexvpn/core/domain/server_node.dart';
@@ -171,8 +172,8 @@ void main() {
     expect(engine.stops, 0);
   });
 
-  test('bounded fallback tries the next candidate DC when primary times out', () async {
-    final engine = FakeTunnelEngine(probeResults: const [timeoutProbe, okProbe]);
+  test('bounded fallback tries the next candidate DC when primary times out on both ports', () async {
+    final engine = FakeTunnelEngine(probeResults: const [timeoutProbe, timeoutProbe, okProbe]);
     final controller = build(engine);
     final primary = makeNode(dcId: 1, host: 'ro.example.com');
     final backup = makeNode(dcId: 2, host: 'us.example.com');
@@ -186,7 +187,10 @@ void main() {
     );
     expect(controller.state, TunnelState.connected);
     expect(controller.activeHost, 'us.example.com');
-    expect(engine.startedConfigs.length, 2);
+    expect(engine.startedConfigs.length, 3);
+    expect(engine.startedConfigs[0], contains('"server_port":443'));
+    expect(engine.startedConfigs[1], contains('"server_port":9443'));
+    expect(engine.startedConfigs[2], contains('us.example.com'));
   });
 
   test('reset returns to a clean disconnected state', () async {
@@ -259,5 +263,224 @@ void main() {
     expect(parsed.httpMs, 280);
     expect(parsed.establishMs, 4100);
     expect(parsed.totalMs, 4800);
+  });
+
+  test('differentiates DNS, TCP, TLS, auth, and traffic errors', () async {
+    final cases = <(ProbeStatus, AppErrorCode)>[
+      (ProbeStatus.dnsError, AppErrorCode.dnsError),
+      (ProbeStatus.tcpError, AppErrorCode.tcpError),
+      (ProbeStatus.tlsError, AppErrorCode.tlsError),
+      (ProbeStatus.proxyAuthRequired, AppErrorCode.proxyAuthRequired),
+      (ProbeStatus.trafficError, AppErrorCode.trafficError),
+      (ProbeStatus.timeout, AppErrorCode.probeTimeout),
+    ];
+    for (final (status, expected) in cases) {
+      final engine = FakeTunnelEngine(
+        probeResults: <ProbeResult>[ProbeResult(ok: false, status: status, error: status.name)],
+      );
+      final controller = TunnelController(
+        provider: provider,
+        engine: engine,
+        store: store,
+        initialPortMode: ProxyPortMode.port443,
+      );
+      await controller.connect(session: testSession, node: makeNode());
+      expect(controller.state, TunnelState.error, reason: status.name);
+      expect(controller.error?.code, expected, reason: status.name);
+      controller.dispose();
+    }
+  });
+
+  test('auto port mode falls back from 443 to 9443 on tcpError, never on dnsError or 407', () async {
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      ProbeResult(ok: false, status: ProbeStatus.tcpError, error: 'refused'),
+      okProbe,
+    ]);
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: store,
+      initialPortMode: ProxyPortMode.auto,
+    );
+    await controller.connect(session: testSession, node: makeNode());
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activePort, 9443);
+    expect(engine.startedConfigs.first, contains('"server_port":443'));
+    expect(engine.startedConfigs.last, contains('"server_port":9443'));
+    controller.dispose();
+
+    // DNS error must not wastefully retry port 9443.
+    final dnsEngine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      ProbeResult(ok: false, status: ProbeStatus.dnsError, error: 'no such host'),
+    ]);
+    final dnsController = TunnelController(
+      provider: provider,
+      engine: dnsEngine,
+      store: store,
+      initialPortMode: ProxyPortMode.auto,
+    );
+    await dnsController.connect(session: testSession, node: makeNode());
+    expect(dnsController.error?.code, AppErrorCode.dnsError);
+    expect(dnsEngine.startedConfigs.length, 1);
+    dnsController.dispose();
+
+    // Manual 443 mode must strictly stay on 443.
+    final manualEngine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      ProbeResult(ok: false, status: ProbeStatus.tcpError, error: 'refused'),
+    ]);
+    final manualController = TunnelController(
+      provider: provider,
+      engine: manualEngine,
+      store: store,
+      initialPortMode: ProxyPortMode.port443,
+    );
+    await manualController.connect(session: testSession, node: makeNode());
+    expect(manualController.error?.code, AppErrorCode.tcpError);
+    expect(manualEngine.startedConfigs.length, 1);
+    expect(manualEngine.startedConfigs.single, contains('"server_port":443'));
+    manualController.dispose();
+  });
+
+  test('switchServer uses in-place reload when already connected', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe, okProbe]);
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode(host: 'a.example.com'));
+    expect(engine.reloadedConfigs, isEmpty);
+
+    await controller.switchServer(session: testSession, node: makeNode(dcId: 2, host: 'b.example.com'));
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'b.example.com');
+    expect(engine.reloadedConfigs.length, 1);
+    expect(engine.reloadedConfigs.single, contains('b.example.com'));
+    controller.dispose();
+  });
+
+  test('auto-switch ignores single blip, switches on confirmed traffic loss, and respects manual disconnect', () async {
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      okProbe, // initial connect probe
+      timeoutProbe, // first health check blip
+      okProbe, // secondary confirmation succeeds -> NO switch!
+      timeoutProbe, // next health check fails
+      timeoutProbe, // confirmation also fails -> REAL traffic loss!
+      okProbe, // switched replacement probe passes
+    ]);
+    final backup = makeNode(dcId: 2, host: 'backup.example.com');
+    int finderCalls = 0;
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: store,
+      initialAutoSwitchEnabled: true,
+      initialAutoSwitchIntervalSeconds: 5,
+      confirmDelay: Duration.zero,
+      autoSwitchCooldownOverride: Duration.zero,
+      findReplacementCandidates: ({
+        required session,
+        required excludeDcId,
+        required cooldowns,
+        required ports,
+        required excludeTunIp,
+      }) async {
+        finderCalls++;
+        expect(excludeDcId, 1);
+        return <ServerCandidate>[(node: backup, siblings: <ServerNode>[backup])];
+      },
+    );
+    await controller.connect(session: testSession, node: makeNode(dcId: 1, host: 'primary.example.com'));
+    expect(controller.state, TunnelState.connected);
+
+    // First check: blip confirmed healthy on secondary target -> no switch.
+    await controller.runHealthCheckForTest();
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'primary.example.com');
+    expect(finderCalls, 0);
+
+    // Second check: both targets fail -> confirmed loss -> switches via reload.
+    await controller.runHealthCheckForTest();
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'backup.example.com');
+    expect(controller.snapshot.lastSwitchReason, 'traffic_lost');
+    expect(controller.snapshot.lastSwitchFromDcId, 1);
+    expect(finderCalls, 1);
+    expect(engine.reloadedConfigs.length, 1);
+
+    // Manual disconnect stops everything and subsequent health check is a no-op.
+    await controller.disconnect();
+    expect(controller.state, TunnelState.disconnected);
+    await controller.runHealthCheckForTest();
+    expect(controller.state, TunnelState.disconnected);
+    expect(finderCalls, 1);
+    controller.dispose();
+  });
+
+  test('auto-switch circuit breaker pauses after 3 switches without looping', () async {
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[
+      okProbe,
+      timeoutProbe,
+      timeoutProbe,
+      okProbe,
+      timeoutProbe,
+      timeoutProbe,
+      okProbe,
+      timeoutProbe,
+      timeoutProbe,
+      okProbe,
+      timeoutProbe,
+      timeoutProbe,
+    ]);
+    var nextDc = 2;
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: store,
+      initialAutoSwitchEnabled: true,
+      initialAutoSwitchIntervalSeconds: 5,
+      confirmDelay: Duration.zero,
+      autoSwitchCooldownOverride: Duration.zero,
+      findReplacementCandidates: ({
+        required session,
+        required excludeDcId,
+        required cooldowns,
+        required ports,
+        required excludeTunIp,
+      }) async {
+        final dc = nextDc++;
+        final replacement = makeNode(dcId: dc, host: 'dc$dc.example.com');
+        return <ServerCandidate>[(node: replacement, siblings: <ServerNode>[replacement])];
+      },
+    );
+    await controller.connect(session: testSession, node: makeNode(dcId: 1, host: 'dc1.example.com'));
+    await controller.runHealthCheckForTest();
+    await controller.runHealthCheckForTest();
+    await controller.runHealthCheckForTest();
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'dc4.example.com');
+
+    // 4th confirmed failure trips circuit breaker -> stops cleanly with autoSwitchExhausted.
+    await controller.runHealthCheckForTest();
+    expect(controller.state, TunnelState.error);
+    expect(controller.error?.code, AppErrorCode.autoSwitchExhausted);
+    controller.dispose();
+  });
+
+  test('cancel aborts an in-flight connect cleanly without reconnecting', () async {
+    final engine = FakeTunnelEngine(probeResults: const <ProbeResult>[okProbe]);
+    final slowStore = InMemoryCredentialStore();
+    final controller = TunnelController(
+      provider: provider,
+      engine: engine,
+      store: slowStore,
+      initialAutoSwitchEnabled: true,
+    );
+    final future = controller.connect(session: testSession, node: makeNode());
+    expect(controller.snapshot.canCancel, isTrue);
+    await controller.cancel();
+    await future;
+    expect(controller.state, TunnelState.disconnected);
+    expect(controller.activeHost, isNull);
+    expect(controller.snapshot.isCancelling, isFalse);
+    await controller.runHealthCheckForTest();
+    expect(controller.state, TunnelState.disconnected);
+    controller.dispose();
   });
 }

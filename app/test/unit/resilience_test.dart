@@ -13,6 +13,9 @@ import 'package:nexvpn/state/providers.dart';
 import 'package:nexvpn/state/server_cache.dart';
 import 'package:nexvpn/state/settings_controller.dart';
 import 'package:nexvpn/state/tunnel_provider.dart';
+import 'package:nexvpn/providers/windscribe/windscribe_api_client.dart';
+import 'package:nexvpn/providers/windscribe/windscribe_provider.dart';
+import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/fakes.dart';
@@ -88,6 +91,7 @@ class _CountingLatencyProber implements HostLatencyProber {
     int port = 443,
     int timeoutMs = 3500,
     int concurrency = 6,
+    String? excludeTunIp,
     void Function(HostLatencyEntry entry)? onResult,
     bool Function()? isCancelled,
   }) async {
@@ -388,4 +392,236 @@ void main() {
     expect(engine.startedConfigs.single, contains('ok.example.com'));
     expect(prober.calls.single, <String>['ok.example.com']);
   });
+
+  test('WindscribeProvider clears consumed secure_token on 1340 and acquires a fresh token on 2FA submit (fixes 708)', () async {
+    var tokenSeq = 0;
+    final issuedTokens = <String>[];
+    final sessionTokens = <String?>[];
+    final session2fa = <String?>[];
+
+    final adapter = FakeAdapter((options) async {
+      if (options.uri.path.endsWith('AuthToken/login')) {
+        final tok = 'tok-${++tokenSeq}';
+        issuedTokens.add(tok);
+        return jsonResponse(<String, dynamic>{'data': <String, dynamic>{'token': tok}});
+      }
+      if (options.uri.path.endsWith('/Session') && options.method == 'POST') {
+        final raw = options.data is Map ? options.data as Map : const <String, dynamic>{};
+        final tok = raw['secure_token']?.toString();
+        final code = raw['2fa_code']?.toString();
+        sessionTokens.add(tok);
+        session2fa.add(code);
+        if (code == null) {
+          return jsonResponse(<String, dynamic>{'errorCode': 1340, 'errorMessage': '2FA required'});
+        }
+        // Reject reused token with error 708 just like the real Windscribe API.
+        if (tok == 'tok-1') {
+          return jsonResponse(<String, dynamic>{'errorCode': 708, 'errorMessage': 'Invalid token'});
+        }
+        return jsonResponse(<String, dynamic>{
+          'data': <String, dynamic>{
+            'session_auth_hash': 'fresh-hash',
+            'username': 'tester',
+            'is_premium': 1,
+            'status': 1,
+            'traffic_used': 0,
+            'traffic_max': -1,
+            'loc_hash': 'loc1',
+            'alc': <String>[],
+          },
+        });
+      }
+      if (options.uri.path.endsWith('/Session') && options.method == 'GET') {
+        return jsonResponse(<String, dynamic>{
+          'data': <String, dynamic>{
+            'session_auth_hash': 'fresh-hash',
+            'username': 'tester',
+            'is_premium': 1,
+            'status': 1,
+            'traffic_used': 42,
+            'traffic_max': -1,
+            'loc_hash': 'loc1',
+            'alc': <String>[],
+          },
+        });
+      }
+      return jsonResponse(<String, dynamic>{'data': <dynamic>[]});
+    });
+
+    final client = WindscribeApiClient(dio: Dio()..httpClientAdapter = adapter);
+    final store = InMemoryCredentialStore();
+    final wsProvider = WindscribeProvider(client: client, store: store);
+
+    final first = await wsProvider.startLogin(username: 'tester', password: 'secret');
+    expect(first.outcome, LoginOutcome.requiresTwoFactor);
+    expect(first.secureToken, isNull, reason: 'consumed secure_token must never be returned');
+
+    final second = await wsProvider.startLogin(
+      username: 'tester',
+      password: 'secret',
+      twoFactorCode: '654321',
+    );
+    expect(second.outcome, LoginOutcome.authenticated);
+    expect(issuedTokens, <String>['tok-1', 'tok-2']);
+    expect(sessionTokens, <String?>['tok-1', 'tok-2']);
+    expect(session2fa, <String?>[null, '654321']);
+
+    // Now test through AuthNotifier to verify post-login account + server refresh.
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final cache = ServerCatalogCache(prefs);
+    await cache.writeServers(
+      const AuthSession(
+        username: 'tester',
+        sessionAuthHash: 'old-hash',
+        isPremium: true,
+        status: 1,
+        trafficUsed: 0,
+        trafficMax: -1,
+        locHash: 'loc1',
+      ),
+      <ServerNode>[node(host: 'stale-cache.example.com')],
+    );
+
+    final authProv = _TwoFactorThenRefreshProvider();
+    final container = await makeContainer(prefs: prefs, provider: authProv, store: store);
+    addTearDown(container.dispose);
+
+    await container.read(authProvider.notifier).signIn('tester', 'secret');
+    expect(container.read(authProvider).requiresTwoFactor, isTrue);
+    expect(container.read(authProvider).secureToken, isNull);
+
+    await container.read(authProvider.notifier).submitTwoFactor('654321');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(container.read(authProvider).session?.username, 'tester');
+    expect(authProv.startLoginCalls, 2, reason: '2FA submit must call AuthToken/login for fresh token');
+    expect(authProv.refreshSessionCalls, 1, reason: 'account info must refresh immediately after login');
+    // Reading serversStateProvider triggers its build(), which observes loginRevision
+    // and immediately refreshes allowed servers without overwriting valid cache first.
+    expect(container.read(serversStateProvider).isRefreshing, isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(
+      authProv.fetchServersCalls,
+      1,
+      reason: 'allowed servers must refresh immediately after login',
+    );
+    expect(container.read(serversStateProvider).nodes.single.hostname, 'fresh-post-login.example.com');
+  });
+
+  test('2FA + CAPTCHA combined flow preserves twoFactorCode across challenge', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = InMemoryCredentialStore();
+    final provider = _TwoFactorPlusCaptchaProvider();
+    final container = await makeContainer(prefs: prefs, provider: provider, store: store);
+    addTearDown(container.dispose);
+
+    await container.read(authProvider.notifier).signIn('tester', 'secret');
+    expect(container.read(authProvider).requiresTwoFactor, isTrue);
+
+    await container.read(authProvider.notifier).submitTwoFactor('112233');
+    expect(container.read(authProvider).requiresCaptcha, isTrue);
+    expect(container.read(authProvider).secureToken, 'tok-captcha-2');
+
+    await container.read(authProvider.notifier).submitCaptcha(
+      88,
+      const CaptchaTrail(x: <int>[10, 88], y: <int>[20, 20]),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(provider.lastCreateTwoFactor, '112233');
+    expect(provider.lastCreateToken, 'tok-captcha-2');
+    expect(provider.lastCreateCaptchaSolution, 88);
+    expect(container.read(authProvider).session?.username, 'tester');
+  });
+}
+
+class _TwoFactorThenRefreshProvider extends FakeVpnProvider {
+  _TwoFactorThenRefreshProvider()
+      : super(
+          session: const AuthSession(
+            username: 'tester',
+            sessionAuthHash: 'new-hash',
+            isPremium: true,
+            status: 1,
+            trafficUsed: 128,
+            trafficMax: -1,
+            locHash: 'loc1',
+          ),
+          nodes: <ServerNode>[node(host: 'fresh-post-login.example.com')],
+        );
+
+  int startLoginCalls = 0;
+  int refreshSessionCalls = 0;
+  int fetchServersCalls = 0;
+
+  @override
+  Future<AuthSession?> restoreSession() async => null;
+
+  @override
+  Future<LoginResult> startLogin({
+    required String username,
+    required String password,
+    String? twoFactorCode,
+  }) async {
+    startLoginCalls++;
+    if (twoFactorCode == null) {
+      return const LoginResult(outcome: LoginOutcome.requiresTwoFactor, secureToken: null);
+    }
+    return LoginResult(outcome: LoginOutcome.authenticated, session: session);
+  }
+
+  @override
+  Future<AuthSession> refreshSession(AuthSession session) async {
+    refreshSessionCalls++;
+    return session;
+  }
+
+  @override
+  Future<List<ServerNode>> fetchServers(AuthSession session) async {
+    fetchServersCalls++;
+    return nodes;
+  }
+}
+
+class _TwoFactorPlusCaptchaProvider extends FakeVpnProvider {
+  String? lastCreateTwoFactor;
+  String? lastCreateToken;
+  int? lastCreateCaptchaSolution;
+
+  @override
+  Future<AuthSession?> restoreSession() async => null;
+
+  @override
+  Future<LoginResult> startLogin({
+    required String username,
+    required String password,
+    String? twoFactorCode,
+  }) async {
+    if (twoFactorCode == null) {
+      return const LoginResult(outcome: LoginOutcome.requiresTwoFactor, secureToken: null);
+    }
+    return const LoginResult(
+      outcome: LoginOutcome.requiresCaptcha,
+      captcha: CaptchaChallenge(background: null, slider: null, top: 30),
+      secureToken: 'tok-captcha-2',
+    );
+  }
+
+  @override
+  Future<LoginResult> createSession({
+    required String username,
+    required String password,
+    String? secureToken,
+    String? twoFactorCode,
+    int? captchaSolution,
+    CaptchaTrail? captchaTrail,
+  }) async {
+    lastCreateTwoFactor = twoFactorCode;
+    lastCreateToken = secureToken;
+    lastCreateCaptchaSolution = captchaSolution;
+    return LoginResult(outcome: LoginOutcome.authenticated, session: session);
+  }
 }

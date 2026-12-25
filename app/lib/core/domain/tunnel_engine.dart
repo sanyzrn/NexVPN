@@ -2,9 +2,12 @@ import 'app_error.dart';
 
 enum ProbeStatus {
   ok,
+  dnsError,
+  tcpError,
   proxyAuthRequired,
   tlsError,
   timeout,
+  trafficError,
   connectFailed,
 }
 
@@ -12,6 +15,8 @@ class ProbeResult {
   const ProbeResult({
     required this.ok,
     required this.status,
+    this.phase,
+    this.port,
     this.rttMs,
     this.totalMs,
     this.establishMs,
@@ -30,6 +35,8 @@ class ProbeResult {
 
   final bool ok;
   final ProbeStatus status;
+  final String? phase;
+  final int? port;
 
   /// Meaningful HTTP round-trip latency: warm keep-alive HEAD RTT when
   /// available, otherwise the first HTTP HEAD response time.
@@ -58,11 +65,16 @@ class ProbeResult {
       ok: json['ok'] == true,
       status: switch (statusText) {
         'ok' => ProbeStatus.ok,
+        'dns_error' => ProbeStatus.dnsError,
+        'tcp_error' => ProbeStatus.tcpError,
         'proxy_auth_required' => ProbeStatus.proxyAuthRequired,
         'tls_error' => ProbeStatus.tlsError,
         'timeout' => ProbeStatus.timeout,
+        'traffic_error' => ProbeStatus.trafficError,
         _ => ProbeStatus.connectFailed,
       },
+      phase: json['phase']?.toString(),
+      port: (json['port'] as num?)?.toInt(),
       rttMs: (json['rtt_ms'] as num?)?.toInt(),
       totalMs: (json['total_ms'] as num?)?.toInt(),
       establishMs: (json['establish_ms'] as num?)?.toInt(),
@@ -111,6 +123,11 @@ abstract class TunnelEngine {
   /// used by platforms whose probe helper runs in a separate core context.
   /// Throws [AppError] on failure.
   Future<void> start(String configJson, {String? probeConfigJson});
+
+  /// Replaces the running tunnel config in-place when supported (avoiding
+  /// extra UAC prompts on Windows). Implementations without in-place reload
+  /// delegate to [start].
+  Future<void> reload(String configJson, {String? probeConfigJson});
 
   /// Stops the tunnel and releases routes.
   Future<void> stop();

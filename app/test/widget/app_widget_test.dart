@@ -30,7 +30,11 @@ ServerNode testNode() => const ServerNode(
 
 class _ErrorProvider extends FakeVpnProvider {
   @override
-  Future<LoginResult> startLogin({required String username, required String password}) async {
+  Future<LoginResult> startLogin({
+    required String username,
+    required String password,
+    String? twoFactorCode,
+  }) async {
     throw const AppError(AppErrorCode.invalidCredentials);
   }
 }
@@ -40,8 +44,20 @@ class _TwoFactorProvider extends FakeVpnProvider {
   String? lastCode;
 
   @override
-  Future<LoginResult> startLogin({required String username, required String password}) async {
-    return const LoginResult(outcome: LoginOutcome.requiresTwoFactor, secureToken: 'tok-2fa');
+  Future<LoginResult> startLogin({
+    required String username,
+    required String password,
+    String? twoFactorCode,
+  }) async {
+    if (twoFactorCode != null) {
+      return createSession(
+        username: username,
+        password: password,
+        secureToken: 'tok-2fa-fresh',
+        twoFactorCode: twoFactorCode,
+      );
+    }
+    return const LoginResult(outcome: LoginOutcome.requiresTwoFactor, secureToken: null);
   }
 
   @override
@@ -60,7 +76,7 @@ class _TwoFactorProvider extends FakeVpnProvider {
     }
     return const LoginResult(
       outcome: LoginOutcome.requiresTwoFactor,
-      secureToken: 'tok-2fa',
+      secureToken: null,
       error: AppError(AppErrorCode.twoFactorInvalid),
     );
   }
@@ -71,7 +87,11 @@ class _CaptchaProvider extends FakeVpnProvider {
   CaptchaTrail? trail;
 
   @override
-  Future<LoginResult> startLogin({required String username, required String password}) async {
+  Future<LoginResult> startLogin({
+    required String username,
+    required String password,
+    String? twoFactorCode,
+  }) async {
     return const LoginResult(
       outcome: LoginOutcome.requiresCaptcha,
       captcha: CaptchaChallenge(background: null, slider: null, top: 40),
@@ -103,6 +123,7 @@ class _FakeLatencyProber implements HostLatencyProber {
     int port = 443,
     int timeoutMs = 3500,
     int concurrency = 6,
+    String? excludeTunIp,
     void Function(HostLatencyEntry entry)? onResult,
     bool Function()? isCancelled,
   }) async {
@@ -317,7 +338,7 @@ void main() {
     );
     expect(find.text('Connected'), findsNothing);
 
-    await tester.tap(find.byKey(const Key('powerOrb')));
+    await tester.tap(find.byKey(const Key('connectButton')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Connected'), findsWidgets);
@@ -389,5 +410,47 @@ void main() {
     final afterRo = tester.getTopLeft(find.text('Romania')).dy;
     final afterDe = tester.getTopLeft(find.text('Germany')).dy;
     expect(afterDe, lessThan(afterRo));
+  });
+
+  testWidgets('redesigned home places info at top, connect button at bottom, and exposes port/auto-switch without overflow', (tester) async {
+    tester.view.physicalSize = const Size(404, 580);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final store = InMemoryCredentialStore();
+    await store.writeSessionAuthHash('session-hash-123');
+    await pumpApp(
+      tester,
+      provider: FakeVpnProvider(nodes: <ServerNode>[testNode()]),
+      store: store,
+      engine: FakeTunnelEngine(),
+    );
+
+    final statusTop = tester.getTopLeft(find.text('Not connected').first).dy;
+    final serverTop = tester.getTopLeft(find.text('Choose a server')).dy;
+    final connectTop = tester.getTopLeft(find.byKey(const Key('connectButton'))).dy;
+    expect(statusTop, lessThan(connectTop));
+    expect(serverTop, lessThan(connectTop));
+    expect(connectTop, greaterThan(380), reason: 'connect button must stay anchored at the bottom thumb zone');
+
+    // Expand connection details -> verify Auto / 443 / 9443 and Auto-switch 5/10/15/30/60s.
+    await tester.tap(find.text('Connection details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Auto'), findsWidgets);
+    expect(find.text('443'), findsOneWidget);
+    expect(find.text('9443'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('homeAutoSwitchToggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('homeAutoSwitchToggle')));
+    await tester.pumpAndSettle();
+    for (final label in <String>['5s', '10s', '15s', '30s', '60s']) {
+      await tester.ensureVisible(find.text(label));
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
   });
 }

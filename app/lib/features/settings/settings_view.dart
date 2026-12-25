@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/config/singbox_config_builder.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/auth_controller.dart';
 import '../../state/providers.dart';
@@ -12,6 +13,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
 import '../../widgets/window_chrome.dart';
 import '../auth/account_panel.dart';
+import '../home/connection_controls.dart';
 import 'update_panel.dart';
 
 class SettingsView extends ConsumerStatefulWidget {
@@ -63,6 +65,13 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           ),
           const SizedBox(height: 8),
         ],
+        CompactExpansion(
+          icon: Icons.tune_rounded,
+          title: l.connectionSection,
+          subtitle: '${settings.proxyPortMode == ProxyPortMode.auto ? l.proxyPortAuto : settings.proxyPortMode.primaryPort} · ${settings.autoSwitchEnabled ? l.autoSwitchActiveBadge(settings.autoSwitchIntervalSeconds) : l.autoSwitchOff}',
+          child: const ConnectionControls(),
+        ),
+        const SizedBox(height: 8),
         CompactExpansion(
           key: ValueKey<String>('appearance-${session != null}'),
           icon: Icons.palette_outlined,

@@ -35,12 +35,15 @@ import (
 
 // Probe status values returned to the application layer.
 const (
-	ProbeOK                  = "ok"
-	ProbeProxyAuthRequired   = "proxy_auth_required"
-	ProbeTLSError            = "tls_error"
-	ProbeTimeout             = "timeout"
-	ProbeConnectFailed       = "connect_failed"
-	DefaultProbeTarget       = "cp.cloudflare.com:443"
+	ProbeOK                = "ok"
+	ProbeDNSError          = "dns_error"
+	ProbeTCPError          = "tcp_error"
+	ProbeProxyAuthRequired = "proxy_auth_required"
+	ProbeTLSError          = "tls_error"
+	ProbeTimeout           = "timeout"
+	ProbeTrafficError      = "traffic_error"
+	ProbeConnectFailed     = "connect_failed"
+	DefaultProbeTarget     = "cp.cloudflare.com:443"
 	DefaultProbeTargetNoPort = "cp.cloudflare.com"
 )
 
@@ -51,6 +54,8 @@ const (
 type ProbeResult struct {
 	Status      string `json:"status"`
 	OK          bool   `json:"ok"`
+	Phase       string `json:"phase,omitempty"`
+	Port        int    `json:"port,omitempty"`
 	Target      string `json:"target"`
 	RTTMs       int64  `json:"rtt_ms,omitempty"`
 	TotalMs     int64  `json:"total_ms,omitempty"`
@@ -335,10 +340,13 @@ func (r *Runner) ProbeProxy(parent context.Context, targetHost string, timeout t
 func (r *Runner) probeProxyOnce(parent context.Context, targetAddr, host string, timeout time.Duration) ProbeResult {
 	result := ProbeResult{Status: ProbeConnectFailed, Target: targetAddr}
 
-	runCtx, instance, _ := r.snapshot()
+	runCtx, instance, spec := r.snapshot()
 	if instance == nil || runCtx == nil {
 		result.Error = "core is not running"
 		return result
+	}
+	if spec != nil {
+		result.Port = int(spec.serverPort)
 	}
 	outbound, found := instance.Outbound().Outbound("proxy")
 	if !found {
@@ -355,13 +363,17 @@ func (r *Runner) probeProxyOnce(parent context.Context, targetAddr, host string,
 	if err != nil {
 		result.EstablishMs = time.Since(establishStart).Milliseconds()
 		result.TotalMs = time.Since(totalStart).Milliseconds()
-		return classifyError(ctx, result, err)
+		return classifyPhaseError(ctx, result, "establish", err)
 	}
 	result.EstablishMs = time.Since(establishStart).Milliseconds()
 	defer conn.Close()
 
 	if err := probeOverTunnelConn(ctx, conn, host, totalStart, &result); err != nil {
-		return classifyError(ctx, result, err)
+		phase := result.Phase
+		if phase == "" {
+			phase = "target_tls"
+		}
+		return classifyPhaseError(ctx, result, phase, err)
 	}
 
 	// Guard against reporting OK if the runner was stopped while probing.
@@ -393,6 +405,7 @@ func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, t
 	if spec == nil {
 		return r.ProbeProxy(parent, targetHost, timeout)
 	}
+	result.Port = int(spec.serverPort)
 	directOut, found := instance.Outbound().Outbound("direct")
 	if !found {
 		return r.ProbeProxy(parent, targetHost, timeout)
@@ -429,7 +442,7 @@ func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, t
 			if err == nil {
 				err = errors.New("dns lookup returned no addresses")
 			}
-			return classifyError(ctx, result, err)
+			return classifyPhaseError(ctx, result, "dns", err)
 		}
 		resolvedAddr = ips[0]
 	}
@@ -441,7 +454,7 @@ func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, t
 	result.TCPMs = int64Ptr(time.Since(tcpStart).Milliseconds())
 	if err != nil {
 		result.TotalMs = time.Since(totalStart).Milliseconds()
-		return classifyError(ctx, result, err)
+		return classifyPhaseError(ctx, result, "tcp", err)
 	}
 	defer rawConn.Close()
 
@@ -462,7 +475,7 @@ func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, t
 		if err := pTLS.HandshakeContext(ctx); err != nil {
 			result.ProxyTLSMs = int64Ptr(time.Since(tlsStart).Milliseconds())
 			result.TotalMs = time.Since(totalStart).Milliseconds()
-			return classifyError(ctx, result, err)
+			return classifyPhaseError(ctx, result, "proxy_tls", err)
 		}
 		result.ProxyTLSMs = int64Ptr(time.Since(tlsStart).Milliseconds())
 		proxyConn = pTLS
@@ -486,18 +499,19 @@ func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, t
 	if _, err := proxyConn.Write([]byte(reqBuf.String())); err != nil {
 		result.ProxyAuthMs = int64Ptr(time.Since(authStart).Milliseconds())
 		result.TotalMs = time.Since(totalStart).Milliseconds()
-		return classifyError(ctx, result, err)
+		return classifyPhaseError(ctx, result, "proxy_auth", err)
 	}
 	proxyReader := bufio.NewReader(proxyConn)
 	connectResp, err := http.ReadResponse(proxyReader, &http.Request{Method: http.MethodConnect})
 	result.ProxyAuthMs = int64Ptr(time.Since(authStart).Milliseconds())
 	if err != nil {
 		result.TotalMs = time.Since(totalStart).Milliseconds()
-		return classifyError(ctx, result, err)
+		return classifyPhaseError(ctx, result, "proxy_auth", err)
 	}
 	_ = connectResp.Body.Close()
 	if connectResp.StatusCode == http.StatusProxyAuthRequired {
 		result.Status = ProbeProxyAuthRequired
+		result.Phase = "proxy_auth"
 		result.HTTPStatus = connectResp.StatusCode
 		result.OK = false
 		result.Error = "proxy authentication required"
@@ -506,6 +520,7 @@ func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, t
 	}
 	if connectResp.StatusCode != http.StatusOK {
 		result.Status = ProbeConnectFailed
+		result.Phase = "proxy_auth"
 		result.HTTPStatus = connectResp.StatusCode
 		result.OK = false
 		result.Error = "unexpected proxy status " + strconv.Itoa(connectResp.StatusCode)
@@ -522,7 +537,11 @@ func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, t
 	}
 
 	if err := probeOverTunnelConn(ctx, tunnelConn, host, totalStart, &result); err != nil {
-		return classifyError(ctx, result, err)
+		phase := result.Phase
+		if phase == "" {
+			phase = "target_tls"
+		}
+		return classifyPhaseError(ctx, result, phase, err)
 	}
 	if runCtx.Err() != nil {
 		result.OK = false
@@ -554,6 +573,7 @@ func probeOverTunnelConn(
 	}
 
 	tlsStart := time.Now()
+	result.Phase = "target_tls"
 	tlsConn := tls.Client(conn, &tls.Config{
 		ServerName: host,
 		MinVersion: tls.VersionTLS12,
@@ -570,6 +590,7 @@ func probeOverTunnelConn(
 
 	// First HEAD request (keep-alive so we can measure a warm second RTT).
 	httpStart := time.Now()
+	result.Phase = "http"
 	firstReq := "HEAD / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: NexVPN-Probe/1.0\r\nConnection: keep-alive\r\n\r\n"
 	if _, err := tlsConn.Write([]byte(firstReq)); err != nil {
 		result.HTTPMs = time.Since(httpStart).Milliseconds()
@@ -589,16 +610,19 @@ func probeOverTunnelConn(
 	switch {
 	case response.StatusCode == http.StatusProxyAuthRequired:
 		result.Status = ProbeProxyAuthRequired
+		result.Phase = "proxy_auth"
 		result.OK = false
 		result.Error = "proxy authentication required"
 		return nil
 	case response.StatusCode >= 200 && response.StatusCode < 400:
 		result.Status = ProbeOK
+		result.Phase = "ok"
 		result.OK = true
 		result.RTTMs = result.HTTPMs
 		result.RTTIsWarm = false
 	default:
-		result.Status = ProbeConnectFailed
+		result.Status = ProbeTrafficError
+		result.Phase = "http"
 		result.OK = false
 		result.Error = "unexpected HTTP status " + response.Status
 		return nil
@@ -627,14 +651,19 @@ func probeOverTunnelConn(
 	return nil
 }
 
-func classifyError(ctx context.Context, result ProbeResult, err error) ProbeResult {
+func classifyPhaseError(ctx context.Context, result ProbeResult, phase string, err error) ProbeResult {
 	result.OK = false
+	result.Phase = phase
 	result.Error = redactProbeError(err)
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		result.Status = ProbeTimeout
+
+	lower := strings.ToLower(err.Error())
+	// Auth failure always wins regardless of phase.
+	if strings.Contains(lower, "authentication required") || strings.Contains(lower, "status 407") || strings.Contains(lower, "407 proxy") {
+		result.Status = ProbeProxyAuthRequired
+		result.Phase = "proxy_auth"
 		return result
 	}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		result.Status = ProbeTimeout
 		return result
 	}
@@ -643,16 +672,79 @@ func classifyError(ctx context.Context, result ProbeResult, err error) ProbeResu
 		result.Status = ProbeTimeout
 		return result
 	}
-	lower := strings.ToLower(err.Error())
+
+	var dnsErr *net.DNSError
+	switch phase {
+	case "dns":
+		result.Status = ProbeDNSError
+		return result
+	case "tcp":
+		result.Status = ProbeTCPError
+		return result
+	case "proxy_tls":
+		if strings.Contains(lower, "tls") || strings.Contains(lower, "x509") || strings.Contains(lower, "certificate") || strings.Contains(lower, "handshake") {
+			result.Status = ProbeTLSError
+		} else {
+			result.Status = ProbeTCPError
+		}
+		return result
+	case "proxy_auth":
+		result.Status = ProbeConnectFailed
+		return result
+	case "target_tls":
+		if isCertOrTLSValidationError(lower) {
+			result.Status = ProbeTLSError
+		} else {
+			// Proxy CONNECT succeeded, so a dropped/reset target stream means traffic failed through the tunnel.
+			result.Status = ProbeTrafficError
+		}
+		return result
+	case "http":
+		result.Status = ProbeTrafficError
+		return result
+	}
+
+	// "establish" or unknown phase: infer precisely from error type & message.
 	switch {
-	case strings.Contains(lower, "authentication required"), strings.Contains(lower, "407"):
-		result.Status = ProbeProxyAuthRequired
-	case strings.Contains(lower, "tls"), strings.Contains(lower, "x509"), strings.Contains(lower, "certificate"):
+	case errors.As(err, &dnsErr),
+		strings.Contains(lower, "no such host"),
+		strings.Contains(lower, "dns lookup"),
+		strings.Contains(lower, "server misbehaving"),
+		strings.Contains(lower, "name resolution"):
+		result.Status = ProbeDNSError
+		result.Phase = "dns"
+	case strings.Contains(lower, "x509"),
+		strings.Contains(lower, "certificate"),
+		strings.Contains(lower, "tls"),
+		strings.Contains(lower, "handshake"):
 		result.Status = ProbeTLSError
+		result.Phase = "proxy_tls"
+	case strings.Contains(lower, "connection refused"),
+		strings.Contains(lower, "connection reset"),
+		strings.Contains(lower, "actively refused"),
+		strings.Contains(lower, "network is unreachable"),
+		strings.Contains(lower, "no route to host"),
+		strings.Contains(lower, "host is unreachable"),
+		strings.Contains(lower, "wsarecv"),
+		strings.Contains(lower, "wsasend"),
+		strings.Contains(lower, "connectex"):
+		result.Status = ProbeTCPError
+		result.Phase = "tcp"
 	default:
 		result.Status = ProbeConnectFailed
 	}
 	return result
+}
+
+func isCertOrTLSValidationError(lower string) bool {
+	return strings.Contains(lower, "x509") ||
+		strings.Contains(lower, "certificate") ||
+		strings.Contains(lower, "unknown authority") ||
+		strings.Contains(lower, "bad certificate")
+}
+
+func classifyError(ctx context.Context, result ProbeResult, err error) ProbeResult {
+	return classifyPhaseError(ctx, result, result.Phase, err)
 }
 
 // redactProbeError keeps error text short and free of credentials.

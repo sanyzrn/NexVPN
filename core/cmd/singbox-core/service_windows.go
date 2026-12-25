@@ -490,7 +490,7 @@ func serveServiceSession(
 			if trimmed != "" {
 				if trimmed == "ping" {
 					emit(event{Event: "pong", Message: appVersionString})
-				} else if shouldStop := handleCommand(rn, trimmed); shouldStop {
+				} else if shouldStop := handleCommandWithPolicy(rn, trimmed, true); shouldStop {
 					requestStop("command")
 					return
 				}

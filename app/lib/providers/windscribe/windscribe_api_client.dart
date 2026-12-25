@@ -412,8 +412,15 @@ class WindscribeApiClient {
         if (response.redirects.isNotEmpty) {
           throw const AppError(AppErrorCode.unknown, detail: 'redirect rejected');
         }
-        final map = _decodeBody(response.data);
-        _throwIfApiError(map);
+        final decoded = _tryDecode(response.data);
+        if (decoded != null) {
+          _throwIfApiError(decoded);
+        }
+        if (status >= 500) {
+          lastApiError = AppError(AppErrorCode.serverUnavailable, detail: 'HTTP $status');
+          return (null, allowFailover);
+        }
+        final map = decoded ?? _decodeBody(response.data);
         if (status >= 400) {
           throw AppError(AppErrorCode.unknown, detail: 'HTTP $status');
         }
@@ -433,7 +440,12 @@ class WindscribeApiClient {
               rethrow;
             }
           }
-          lastApiError = AppError(AppErrorCode.unknown, detail: 'HTTP $status');
+          final statusCode = status ?? 0;
+          if (statusCode >= 500) {
+            lastApiError = AppError(AppErrorCode.serverUnavailable, detail: 'HTTP $statusCode');
+            return (null, allowFailover);
+          }
+          lastApiError = AppError(AppErrorCode.unknown, detail: 'HTTP $statusCode');
           return (null, false);
         }
         lastTransportError = err;
@@ -522,8 +534,9 @@ class WindscribeApiClient {
     int? code;
     String? message;
     final rawCode = map['errorCode'] ?? (map['error'] is Map ? (map['error'] as Map)['errorCode'] : null);
-    final rawMessage =
-        map['errorMessage'] ?? (map['error'] is Map ? (map['error'] as Map)['errorMessage'] : null);
+    final rawMessage = map['errorMessage'] ??
+        (map['error'] is Map ? (map['error'] as Map)['errorMessage'] : null) ??
+        map['errorDescription'];
     if (rawCode is num) code = rawCode.toInt();
     if (rawCode is String) code = int.tryParse(rawCode);
     if (rawMessage != null) message = rawMessage.toString();
@@ -550,9 +563,23 @@ class WindscribeApiClient {
         return const AppError(AppErrorCode.timeout);
       case DioExceptionType.connectionError:
       case DioExceptionType.unknown:
-        final text = (err.message ?? '').toLowerCase();
-        if (text.contains('certificate') || text.contains('handshake') || text.contains('tls')) {
+        final text = ('${err.message ?? ''} ${err.error ?? ''}').toLowerCase();
+        if (text.contains('certificate') ||
+            text.contains('handshake') ||
+            text.contains('tls') ||
+            text.contains('x509')) {
           return const AppError(AppErrorCode.tlsError);
+        }
+        if (text.contains('failed host lookup') ||
+            text.contains('no such host') ||
+            text.contains('name or service not known')) {
+          return const AppError(AppErrorCode.dnsError);
+        }
+        if (text.contains('connection refused') ||
+            text.contains('connection reset') ||
+            text.contains('network is unreachable') ||
+            text.contains('no route to host')) {
+          return const AppError(AppErrorCode.tcpError);
         }
         return const AppError(AppErrorCode.network);
       case DioExceptionType.badResponse:

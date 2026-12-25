@@ -80,7 +80,11 @@ class FakeVpnProvider implements VpnProvider {
   int logouts = 0;
 
   @override
-  Future<LoginResult> startLogin({required String username, required String password}) async {
+  Future<LoginResult> startLogin({
+    required String username,
+    required String password,
+    String? twoFactorCode,
+  }) async {
     return LoginResult(outcome: LoginOutcome.authenticated, session: session);
   }
 
@@ -133,6 +137,7 @@ class FakeTunnelEngine implements TunnelEngine {
 
   final List<String> startedConfigs = <String>[];
   final List<String> startedProbeConfigs = <String>[];
+  final List<String> reloadedConfigs = <String>[];
   int stops = 0;
   int probeCalls = 0;
   final StreamController<EngineEvent> _events = StreamController<EngineEvent>.broadcast();
@@ -146,6 +151,14 @@ class FakeTunnelEngine implements TunnelEngine {
   @override
   Future<void> start(String configJson, {String? probeConfigJson}) async {
     if (startError != null) throw startError!;
+    startedConfigs.add(configJson);
+    if (probeConfigJson != null) startedProbeConfigs.add(probeConfigJson);
+  }
+
+  @override
+  Future<void> reload(String configJson, {String? probeConfigJson}) async {
+    if (startError != null) throw startError!;
+    reloadedConfigs.add(configJson);
     startedConfigs.add(configJson);
     if (probeConfigJson != null) startedProbeConfigs.add(probeConfigJson);
   }

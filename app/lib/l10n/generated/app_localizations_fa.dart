@@ -95,6 +95,10 @@ class AppLocalizationsFa extends AppLocalizations {
   String get errorAuthHashMissing => 'امضای درخواست رد شد.';
 
   @override
+  String get errorAuthTokenInvalid =>
+      'توکن تأیید ورود منقضی شد. دوباره تلاش کنید.';
+
+  @override
   String get errorSessionCreate => 'ساخت نشست کاربر ممکن نشد.';
 
   @override
@@ -115,13 +119,27 @@ class AppLocalizationsFa extends AppLocalizations {
   String get errorProxyAuthRequired => 'پروکسی اعتبارنامه‌ها را رد کرد.';
 
   @override
+  String get errorDns => 'تفکیک DNS برای سرور پروکسی ناموفق بود.';
+
+  @override
+  String get errorTcp => 'برقراری اتصال TCP به پورت پروکسی ممکن نشد.';
+
+  @override
   String get errorTlsError => 'اتصال امن برقرار نشد. گواهی سرور معتبر نیست.';
+
+  @override
+  String get errorTraffic =>
+      'پروکسی متصل شد، اما عبور ترافیک از تونل ناموفق بود.';
 
   @override
   String get errorProbeTimeout => 'بررسی پروکسی منقضی شد.';
 
   @override
   String get errorProbeFailed => 'بررسی پروکسی ناموفق بود.';
+
+  @override
+  String get errorAutoSwitchExhausted =>
+      'تعویض خودکار متوقف شد — فعلاً سرور سالمی در دسترس نیست.';
 
   @override
   String get errorAdminRequired => 'برای تونل دسترسی مدیر لازم است.';
@@ -165,7 +183,13 @@ class AppLocalizationsFa extends AppLocalizations {
   String get stateSwitching => 'در حال تغییر...';
 
   @override
+  String get stateReconnecting => 'در حال اتصال مجدد...';
+
+  @override
   String get stateDisconnecting => 'در حال قطع...';
+
+  @override
+  String get stateCancelling => 'در حال لغو...';
 
   @override
   String get stateError => 'اتصال ناموفق';
@@ -177,7 +201,85 @@ class AppLocalizationsFa extends AppLocalizations {
   String get orbDisconnect => 'قطع';
 
   @override
+  String get orbCancel => 'لغو';
+
+  @override
+  String get orbRetry => 'تلاش دوباره';
+
+  @override
   String get orbBusy => 'صبر کنید';
+
+  @override
+  String get tapToConnect => 'برای شروع تونل رمزنگاری‌شده لمس کنید';
+
+  @override
+  String get tapToDisconnect => 'برای قطع امن لمس کنید';
+
+  @override
+  String get tapToCancel => 'برای لغو تلاش لمس کنید';
+
+  @override
+  String get phaseResolving => 'در حال بررسی سرور و پورت...';
+
+  @override
+  String get phaseStartingCore => 'در حال راه‌اندازی موتور تونل...';
+
+  @override
+  String get phaseVerifyingPath => 'در حال بررسی مسیر ترافیک HTTPS...';
+
+  @override
+  String get phaseFindingHealthy => 'در حال یافتن سرور سالم...';
+
+  @override
+  String get phaseSwitchingServer => 'در حال تغییر امن سرور...';
+
+  @override
+  String get phaseAutoSwitching => 'تعویض خودکار به سرور سالم...';
+
+  @override
+  String get phaseCancellingText => 'در حال توقف امن موتور...';
+
+  @override
+  String get autoSwitchedNote => 'پس از قطع ترافیک به‌صورت خودکار تعویض شد';
+
+  @override
+  String get connectionSection => 'اتصال';
+
+  @override
+  String get proxyPortLabel => 'پورت پروکسی';
+
+  @override
+  String get proxyPortAuto => 'خودکار';
+
+  @override
+  String get proxyPortHint =>
+      'پورت‌های تأییدشدهٔ پروکسی HTTPS وینداسکرایب (443 / 9443).';
+
+  @override
+  String get autoSwitchLabel => 'تعویض خودکار';
+
+  @override
+  String get autoSwitchHint =>
+      'پس از قطع واقعی ترافیک، به بهترین سرور سالم و مجاز تعویض شود.';
+
+  @override
+  String get autoSwitchIntervalLabel => 'بازهٔ بررسی';
+
+  @override
+  String get autoSwitchOff => 'خاموش';
+
+  @override
+  String secondsShort(int sec) {
+    return '$sec ثانیه';
+  }
+
+  @override
+  String get activePortLabel => 'پورت فعال';
+
+  @override
+  String autoSwitchActiveBadge(int sec) {
+    return 'خودکار · $secث';
+  }
 
   @override
   String get statusProbing => 'بررسی مسیر پروکسی...';

@@ -95,6 +95,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorAuthHashMissing => 'Request signature was rejected.';
 
   @override
+  String get errorAuthTokenInvalid =>
+      'Login verification token expired. Try signing in again.';
+
+  @override
   String get errorSessionCreate => 'Could not create a user session.';
 
   @override
@@ -115,14 +119,29 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorProxyAuthRequired => 'The proxy rejected the credentials.';
 
   @override
+  String get errorDns => 'DNS lookup failed for the proxy server.';
+
+  @override
+  String get errorTcp =>
+      'Could not establish a TCP connection to the proxy port.';
+
+  @override
   String get errorTlsError =>
       'Secure connection failed. The server certificate is not trusted.';
+
+  @override
+  String get errorTraffic =>
+      'Proxy connected, but traffic through the tunnel failed.';
 
   @override
   String get errorProbeTimeout => 'Proxy check timed out.';
 
   @override
   String get errorProbeFailed => 'Proxy check failed.';
+
+  @override
+  String get errorAutoSwitchExhausted =>
+      'Auto-switch paused — no healthy server is reachable right now.';
 
   @override
   String get errorAdminRequired =>
@@ -168,7 +187,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stateSwitching => 'Switching...';
 
   @override
+  String get stateReconnecting => 'Reconnecting...';
+
+  @override
   String get stateDisconnecting => 'Disconnecting...';
+
+  @override
+  String get stateCancelling => 'Cancelling...';
 
   @override
   String get stateError => 'Connection failed';
@@ -180,7 +205,85 @@ class AppLocalizationsEn extends AppLocalizations {
   String get orbDisconnect => 'Disconnect';
 
   @override
+  String get orbCancel => 'Cancel';
+
+  @override
+  String get orbRetry => 'Retry';
+
+  @override
   String get orbBusy => 'Wait';
+
+  @override
+  String get tapToConnect => 'Tap to start encrypted proxy tunnel';
+
+  @override
+  String get tapToDisconnect => 'Tap to disconnect safely';
+
+  @override
+  String get tapToCancel => 'Tap to cancel attempt';
+
+  @override
+  String get phaseResolving => 'Resolving server and port...';
+
+  @override
+  String get phaseStartingCore => 'Starting tunnel engine...';
+
+  @override
+  String get phaseVerifyingPath => 'Verifying HTTPS traffic path...';
+
+  @override
+  String get phaseFindingHealthy => 'Finding a healthy server...';
+
+  @override
+  String get phaseSwitchingServer => 'Switching server cleanly...';
+
+  @override
+  String get phaseAutoSwitching => 'Auto-switching to healthy server...';
+
+  @override
+  String get phaseCancellingText => 'Stopping engine cleanly...';
+
+  @override
+  String get autoSwitchedNote => 'Switched automatically after traffic loss';
+
+  @override
+  String get connectionSection => 'Connection';
+
+  @override
+  String get proxyPortLabel => 'Proxy port';
+
+  @override
+  String get proxyPortAuto => 'Auto';
+
+  @override
+  String get proxyPortHint =>
+      'Verified Windscribe HTTPS proxy ports (443 / 9443).';
+
+  @override
+  String get autoSwitchLabel => 'Auto-switch';
+
+  @override
+  String get autoSwitchHint =>
+      'Switch to the best healthy allowed server after confirmed traffic loss.';
+
+  @override
+  String get autoSwitchIntervalLabel => 'Check interval';
+
+  @override
+  String get autoSwitchOff => 'Off';
+
+  @override
+  String secondsShort(int sec) {
+    return '${sec}s';
+  }
+
+  @override
+  String get activePortLabel => 'Active port';
+
+  @override
+  String autoSwitchActiveBadge(int sec) {
+    return 'Auto · ${sec}s';
+  }
 
   @override
   String get statusProbing => 'Checking the proxy path...';

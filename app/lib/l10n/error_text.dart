@@ -24,6 +24,8 @@ String localizeAppError(AppLocalizations l, AppErrorCode code) {
       return l.errorIpBlocked;
     case AppErrorCode.authHashMissing:
       return l.errorAuthHashMissing;
+    case AppErrorCode.authTokenInvalid:
+      return l.errorAuthTokenInvalid;
     case AppErrorCode.sessionCreationFailed:
       return l.errorSessionCreate;
     case AppErrorCode.twoFactorRequired:
@@ -36,12 +38,20 @@ String localizeAppError(AppLocalizations l, AppErrorCode code) {
       return l.errorServerUnavailable;
     case AppErrorCode.proxyAuthRequired:
       return l.errorProxyAuthRequired;
+    case AppErrorCode.dnsError:
+      return l.errorDns;
+    case AppErrorCode.tcpError:
+      return l.errorTcp;
     case AppErrorCode.tlsError:
       return l.errorTlsError;
+    case AppErrorCode.trafficError:
+      return l.errorTraffic;
     case AppErrorCode.probeTimeout:
       return l.errorProbeTimeout;
     case AppErrorCode.probeFailed:
       return l.errorProbeFailed;
+    case AppErrorCode.autoSwitchExhausted:
+      return l.errorAutoSwitchExhausted;
     case AppErrorCode.adminRequired:
       return l.errorAdminRequired;
     case AppErrorCode.elevationCancelled:

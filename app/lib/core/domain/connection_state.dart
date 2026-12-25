@@ -4,6 +4,20 @@ enum TunnelState {
   connecting,
   connected,
   switching,
+  reconnecting,
   disconnecting,
   error,
+}
+
+/// Granular engine phase shown to the user so UI status always matches real
+/// engine activity.
+enum TunnelPhase {
+  idle,
+  resolving,
+  startingCore,
+  verifyingPath,
+  findingHealthyServer,
+  switchingServer,
+  autoSwitching,
+  cancelling,
 }

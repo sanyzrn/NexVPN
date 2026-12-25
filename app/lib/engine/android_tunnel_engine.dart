@@ -87,6 +87,10 @@ class AndroidTunnelEngine implements TunnelEngine {
   }
 
   @override
+  Future<void> reload(String configJson, {String? probeConfigJson}) =>
+      start(configJson, probeConfigJson: probeConfigJson);
+
+  @override
   Future<void> stop() async {
     _stopping = true;
     _probeConfigJson = null;

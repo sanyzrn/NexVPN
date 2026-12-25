@@ -28,14 +28,33 @@ List<List<ServerNode>> buildAutopilotShortlist({
   required Map<String, HostLatencyEntry> latencyByHost,
   int? apiBestDcId,
   int? lastConnectedDcId,
+  Set<int> excludeDcIds = const <int>{},
+  Map<int, DateTime> dcCooldowns = const <int, DateTime>{},
+  DateTime? now,
+  int? expectedPort,
   int maxCandidates = 6,
 }) {
+  final current = now ?? DateTime.now();
   final unlockedByDc = <int, List<ServerNode>>{};
   for (final node in servers) {
     if (node.locked) continue;
+    if (excludeDcIds.contains(node.dcId)) continue;
     unlockedByDc.putIfAbsent(node.dcId, () => <ServerNode>[]).add(node);
   }
   if (unlockedByDc.isEmpty) return const <List<ServerNode>>[];
+
+  bool isCoolingDown(int dcId) {
+    final until = dcCooldowns[dcId];
+    return until != null && current.isBefore(until);
+  }
+
+  // Prefer non-cooldown DCs; fall back to cooling DCs only if every unlocked
+  // datacenter is cooling down.
+  final nonCooling = <int, List<ServerNode>>{
+    for (final e in unlockedByDc.entries)
+      if (!isCoolingDown(e.key)) e.key: e.value,
+  };
+  final pool = nonCooling.isNotEmpty ? nonCooling : unlockedByDc;
 
   final pickedIds = <int>{};
   final shortlist = <List<ServerNode>>[];
@@ -44,7 +63,7 @@ List<List<ServerNode>> buildAutopilotShortlist({
     if (dcId == null || shortlist.length >= maxCandidates || pickedIds.contains(dcId)) {
       return;
     }
-    final nodes = unlockedByDc[dcId];
+    final nodes = pool[dcId];
     if (nodes != null && nodes.isNotEmpty) {
       pickedIds.add(dcId);
       shortlist.add(orderSiblingsByLatency(nodes, latencyByHost));
@@ -53,11 +72,14 @@ List<List<ServerNode>> buildAutopilotShortlist({
 
   // 1. Fresh measured reachable DCs ordered by ascending RTT.
   final measured = <({int dcId, int rtt})>[];
-  for (final entry in unlockedByDc.entries) {
+  for (final entry in pool.entries) {
     int? best;
     for (final node in entry.value) {
       final l = latencyByHost[node.hostname];
-      if (l != null && l.state == HostLatencyState.reachable && l.isFresh() && l.rttMs != null) {
+      if (l != null &&
+          l.state == HostLatencyState.reachable &&
+          l.isFresh(now: current, expectedPort: expectedPort) &&
+          l.rttMs != null) {
         if (best == null || l.rttMs! < best) best = l.rttMs!;
       }
     }
@@ -74,7 +96,7 @@ List<List<ServerNode>> buildAutopilotShortlist({
 
   // 4. Fill remaining slots with healthy DCs from distinct countries first.
   final seenCountries = shortlist.map((s) => s.first.countryCode).toSet();
-  final remaining = unlockedByDc.entries
+  final remaining = pool.entries
       .where((e) => !pickedIds.contains(e.key))
       .toList()
     ..sort((a, b) {

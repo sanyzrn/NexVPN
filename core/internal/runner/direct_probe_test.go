@@ -171,7 +171,11 @@ func TestValidateServiceConfigPolicy(t *testing.T) {
 		"route": {"rules": [{"action": "sniff"}], "final": "proxy", "auto_detect_interface": true, "default_domain_resolver": "bootstrap-dns"}
 	}`
 	if err := ValidateServiceConfig(valid); err != nil {
-		t.Fatalf("expected valid service config, got: %v", err)
+		t.Fatalf("expected valid service config on 443, got: %v", err)
+	}
+	valid9443 := strings.Replace(valid, `"server_port": 443`, `"server_port": 9443`, 1)
+	if err := ValidateServiceConfig(valid9443); err != nil {
+		t.Fatalf("expected valid service config on 9443, got: %v", err)
 	}
 
 	cases := []struct {
@@ -181,7 +185,9 @@ func TestValidateServiceConfigPolicy(t *testing.T) {
 		{"experimental clash api", strings.Replace(valid, `"log":`, `"experimental":{"clash_api":{"external_controller":"127.0.0.1:9090"}},"log":`, 1)},
 		{"log file output", strings.Replace(valid, `"level": "warn"`, `"level": "warn", "output": "C:\\temp\\evil.log"`, 1)},
 		{"insecure tls", strings.Replace(valid, `"insecure": false`, `"insecure": true`, 1)},
-		{"disallowed port", strings.Replace(valid, `"server_port": 443`, `"server_port": 8080`, 1)},
+		{"disallowed port 8080", strings.Replace(valid, `"server_port": 443`, `"server_port": 8080`, 1)},
+		{"disallowed port 8443", strings.Replace(valid, `"server_port": 443`, `"server_port": 8443`, 1)},
+		{"disallowed port 80", strings.Replace(valid, `"server_port": 443`, `"server_port": 80`, 1)},
 		{"urltest with direct", strings.Replace(valid, `"outbounds": ["ws-1"]`, `"outbounds": ["ws-1","direct"]`, 1)},
 		{"disallowed inbound", strings.Replace(valid, `"type": "tun"`, `"type": "mixed"`, 1)},
 		{"oversized", strings.Repeat(" ", MaxServiceConfigBytes+10)},
@@ -244,5 +250,75 @@ func TestResolveHostIPv4RejectsSinkholeFallsBackToDoHAndKeepsStaleCache(t *testi
 	}
 	if osCalls.Load() != 1 {
 		t.Fatalf("expected fresh OS lookup after MarkProxyIPCacheStale, got %d", osCalls.Load())
+	}
+
+	// InvalidateProxyIP removes stale IP only when matching.
+	InvalidateProxyIP("sink.invalid", "192.0.2.9")
+	if ip, ok := LastKnownProxyIP("sink.invalid"); !ok || ip != "203.0.113.77" {
+		t.Fatalf("expected non-matching invalidation to keep cached ip, got %q ok=%v", ip, ok)
+	}
+	InvalidateProxyIP("sink.invalid", "203.0.113.77")
+	if _, ok := LastKnownProxyIP("sink.invalid"); ok {
+		t.Fatal("expected matching InvalidateProxyIP to clear cached ip")
+	}
+}
+
+func TestProbeHostLatencyClassifiesDNSTCPAndTrafficErrors(t *testing.T) {
+	ClearProxyIPCache()
+	prevLookup := lookupIPv4
+	prevDoH := lookupDoHIPv4
+	defer func() {
+		lookupIPv4 = prevLookup
+		lookupDoHIPv4 = prevDoH
+		ClearProxyIPCache()
+	}()
+
+	// 1. DNS failure must report dns_error / phase=dns.
+	lookupIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "no such host", Name: host}
+	}
+	lookupDoHIPv4 = nil
+	dnsRes := ProbeHostLatency(context.Background(), "missing.invalid", 443, "u", "p", "target.invalid:443", 2*time.Second)
+	if dnsRes.OK || dnsRes.Status != ProbeDNSError || dnsRes.Phase != "dns" {
+		t.Fatalf("expected dns_error phase=dns, got %+v", dnsRes)
+	}
+
+	// 2. Closed port on IP literal must report tcp_error / phase=tcp.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	tcpRes := ProbeHostLatency(context.Background(), "127.0.0.1", closedPort, "u", "p", "target.invalid:443", 2*time.Second)
+	if tcpRes.OK || (tcpRes.Status != ProbeTCPError && tcpRes.Status != ProbeTimeout) || tcpRes.Phase != "tcp" {
+		t.Fatalf("expected tcp_error/timeout phase=tcp, got %+v", tcpRes)
+	}
+
+	// 3. Proxy succeeds TLS + 200 CONNECT then drops tunnel before target HTTP -> traffic_error.
+	_, leafCert, caPool := generateTestPKI(t)
+	prevCA := probeRootCAs
+	probeRootCAs = caPool
+	defer func() { probeRootCAs = prevCA }()
+	dropListener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{leafCert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dropListener.Close()
+	go func() {
+		conn, acceptErr := dropListener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		r := bufio.NewReader(conn)
+		_, _ = http.ReadRequest(r)
+		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+		// Immediately close without relaying target TLS/HTTP traffic.
+	}()
+	dropPort := dropListener.Addr().(*net.TCPAddr).Port
+	trafficRes := ProbeHostLatency(context.Background(), "127.0.0.1", dropPort, "u", "p", "target.invalid:443", 2*time.Second)
+	if trafficRes.OK || trafficRes.Status != ProbeTrafficError || trafficRes.Phase != "target_tls" {
+		t.Fatalf("expected traffic_error phase=target_tls, got %+v", trafficRes)
 	}
 }

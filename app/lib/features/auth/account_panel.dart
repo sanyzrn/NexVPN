@@ -53,6 +53,12 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
     final l = AppLocalizations.of(context);
     final c = context.colors;
     final auth = ref.watch(authProvider);
+    ref.listen<AuthState>(authProvider, (prev, next) {
+      if ((prev?.requiresTwoFactor == true && !next.requiresTwoFactor && !next.requiresCaptcha) ||
+          (prev?.session == null && next.session != null)) {
+        _twoFactorController.clear();
+      }
+    });
     final session = auth.session;
 
     if (session != null) {
@@ -252,6 +258,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
             controller: _twoFactorController,
             enabled: !auth.busy,
             autofocus: true,
+            autofillHints: const <String>[AutofillHints.oneTimeCode],
             keyboardType: TextInputType.number,
             inputFormatters: [
               FilteringTextInputFormatter.digitsOnly,

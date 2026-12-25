@@ -1,21 +1,24 @@
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/config/singbox_config_builder.dart';
 import '../../core/domain/app_error.dart';
 import '../../core/domain/connection_state.dart';
 import '../../core/domain/server_node.dart';
 import '../../core/domain/tunnel_engine.dart';
 import '../../core/domain/vpn_provider.dart';
+import '../../engine/tunnel_controller.dart';
 import '../../l10n/error_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/auth_controller.dart';
+import '../../state/settings_controller.dart';
 import '../../state/tunnel_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
+import 'connection_controls.dart';
+import 'nexvpn_connect_button.dart';
 
 class ConnectView extends ConsumerStatefulWidget {
   const ConnectView({
@@ -33,38 +36,51 @@ class ConnectView extends ConsumerStatefulWidget {
 
 class _ConnectViewState extends ConsumerState<ConnectView> {
   bool _probing = false;
+  bool _actionPending = false;
 
-  Future<void> _onOrbTap() async {
+  Future<void> _onPrimaryAction() async {
+    if (_actionPending) return;
     final l = AppLocalizations.of(context);
     final messenger = ScaffoldMessenger.of(context);
     final tunnel = ref.read(tunnelProvider);
     final notifier = ref.read(tunnelProvider.notifier);
-    if (tunnel.state == TunnelState.connected) {
-      await notifier.disconnect();
-      return;
-    }
-    if (tunnel.isBusy) return;
 
-    final auth = ref.read(authProvider);
-    if (auth.session == null) {
-      widget.onOpenAccount();
+    if (tunnel.isCancelling || tunnel.state == TunnelState.disconnecting) {
       return;
     }
 
-    final existingNode = tunnel.node;
-    if (existingNode != null) {
-      final servers = ref.read(serversStateProvider).nodes;
-      final siblings = servers.where((s) => s.dcId == existingNode.dcId).toList(growable: false);
-      await notifier.connect(existingNode, siblings: siblings);
-      return;
-    }
+    _actionPending = true;
+    try {
+      if (tunnel.state == TunnelState.connected) {
+        await notifier.disconnect();
+        return;
+      }
+      if (tunnel.canCancel) {
+        await notifier.cancel();
+        return;
+      }
 
-    // No explicit server selected: run real-network Autopilot (bounded probe
-    // shortlist + cached latencies + BestLocation hint + fallback DC).
-    final ok = await notifier.connectAutopilot();
-    if (!mounted) return;
-    if (!ok && ref.read(tunnelProvider).error == null) {
-      messenger.showSnackBar(SnackBar(content: Text(l.errorServerUnavailable)));
+      final auth = ref.read(authProvider);
+      if (auth.session == null) {
+        widget.onOpenAccount();
+        return;
+      }
+
+      final existingNode = tunnel.node;
+      if (existingNode != null) {
+        final servers = ref.read(serversStateProvider).nodes;
+        final siblings = servers.where((s) => s.dcId == existingNode.dcId).toList(growable: false);
+        await notifier.connect(existingNode, siblings: siblings);
+        return;
+      }
+
+      final ok = await notifier.connectAutopilot();
+      if (!mounted) return;
+      if (!ok && ref.read(tunnelProvider).error == null) {
+        messenger.showSnackBar(SnackBar(content: Text(l.errorServerUnavailable)));
+      }
+    } finally {
+      _actionPending = false;
     }
   }
 
@@ -78,228 +94,543 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     }
   }
 
+  String _phaseSubtitle(AppLocalizations l, TunnelSnapshot tunnel, ProxyPortMode portMode) {
+    if (tunnel.isCancelling) return l.phaseCancellingText;
+    switch (tunnel.state) {
+      case TunnelState.connecting:
+      case TunnelState.switching:
+      case TunnelState.reconnecting:
+        return switch (tunnel.phase) {
+          TunnelPhase.resolving => l.phaseResolving,
+          TunnelPhase.startingCore => l.phaseStartingCore,
+          TunnelPhase.verifyingPath => l.phaseVerifyingPath,
+          TunnelPhase.findingHealthyServer => l.phaseFindingHealthy,
+          TunnelPhase.switchingServer => l.phaseSwitchingServer,
+          TunnelPhase.autoSwitching => l.phaseAutoSwitching,
+          TunnelPhase.cancelling => l.phaseCancellingText,
+          TunnelPhase.idle => l.statusProbing,
+        };
+      case TunnelState.disconnecting:
+        return l.phaseCancellingText;
+      case TunnelState.connected:
+        final portText = tunnel.activePort ?? portMode.primaryPort;
+        if (tunnel.lastSwitchReason == 'traffic_lost') {
+          return '${l.autoSwitchedNote} · $portText';
+        }
+        return '${l.protocolName} · $portText';
+      case TunnelState.error:
+        return tunnel.error != null ? localizeAppError(l, tunnel.error!.code) : l.stateError;
+      case TunnelState.disconnected:
+        final portText = portMode == ProxyPortMode.auto
+            ? '${l.proxyPortAuto} (443 / 9443)'
+            : '${portMode.primaryPort}';
+        return '${l.protocolName} · $portText';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
     final tunnel = ref.watch(tunnelProvider);
     final auth = ref.watch(authProvider);
+    final settings = ref.watch(settingsProvider);
     final session = auth.session;
     final state = tunnel.state;
     final probe = tunnel.probe;
     final node = tunnel.node;
 
-    final statusText = switch (state) {
-      TunnelState.connected => l.stateConnected,
-      TunnelState.connecting => l.stateConnecting,
-      TunnelState.switching => l.stateSwitching,
-      TunnelState.disconnecting => l.stateDisconnecting,
-      TunnelState.error => l.stateError,
-      TunnelState.disconnected => l.stateNotConnected,
-    };
-    final orbLabel = switch (state) {
-      TunnelState.connected => l.orbDisconnect,
-      TunnelState.connecting || TunnelState.switching || TunnelState.disconnecting => l.orbBusy,
-      TunnelState.error || TunnelState.disconnected => l.orbConnect,
-    };
-    final subtitle = (state == TunnelState.connecting || state == TunnelState.switching)
-        ? l.statusProbing
-        : (state == TunnelState.connected && probe?.rttMs != null
-            ? '${l.protocolName} · \u2066${formatLatency(probe!.rttMs!)}\u2069'
-            : l.protocolName);
+    final statusTitle = tunnel.isCancelling
+        ? l.stateCancelling
+        : switch (state) {
+            TunnelState.connected => l.stateConnected,
+            TunnelState.connecting => l.stateConnecting,
+            TunnelState.switching => l.stateSwitching,
+            TunnelState.reconnecting => l.stateReconnecting,
+            TunnelState.disconnecting => l.stateDisconnecting,
+            TunnelState.error => l.stateError,
+            TunnelState.disconnected => l.stateNotConnected,
+          };
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+    final buttonTitle = tunnel.isCancelling
+        ? l.stateCancelling
+        : switch (state) {
+            TunnelState.connected => l.orbDisconnect,
+            TunnelState.connecting ||
+            TunnelState.switching ||
+            TunnelState.reconnecting =>
+              l.orbCancel,
+            TunnelState.disconnecting => l.stateDisconnecting,
+            TunnelState.error => l.orbRetry,
+            TunnelState.disconnected => l.orbConnect,
+          };
+
+    final buttonSubtitle = tunnel.isCancelling
+        ? l.phaseCancellingText
+        : switch (state) {
+            TunnelState.connected => tunnel.activePort != null
+                ? (probe?.rttMs != null
+                    ? '${l.tapToDisconnect} · ${tunnel.activePort} · ${formatLatency(probe!.rttMs!)}'
+                    : '${l.tapToDisconnect} · ${tunnel.activePort}')
+                : l.tapToDisconnect,
+            TunnelState.connecting ||
+            TunnelState.switching ||
+            TunnelState.reconnecting =>
+              l.tapToCancel,
+            TunnelState.disconnecting => l.phaseCancellingText,
+            TunnelState.error => tunnel.error != null
+                ? localizeAppError(l, tunnel.error!.code)
+                : l.tapToConnect,
+            TunnelState.disconnected => node != null
+                ? '${node.city} · ${l.tapToConnect}'
+                : l.tapToConnect,
+          };
+
+    final trailingLabel = tunnel.canCancel
+        ? l.orbCancel
+        : (state == TunnelState.connected && tunnel.activePort != null
+            ? '${tunnel.activePort}'
+            : null);
+
+    final heroSubtitle = _phaseSubtitle(l, tunnel, settings.proxyPortMode);
+    final activePortLabel = tunnel.activePort != null
+        ? '${tunnel.activePort}'
+        : (settings.proxyPortMode == ProxyPortMode.auto
+            ? '${l.proxyPortAuto} · 443/9443'
+            : '${settings.proxyPortMode.primaryPort}');
+
+    return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Column(
-            children: [
-              _PowerOrb(
-                state: state,
-                label: orbLabel,
-                onTap: _onOrbTap,
-              ),
-              const SizedBox(height: 10),
-              Text(
-                statusText,
-                style: TextStyle(
-                  fontSize: 19.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.35,
-                  color: c.text,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: c.textSecondary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-        if (session == null) ...[
-          AppCard(
-            child: Row(
+        // Top information zone: status, server selector, errors, and details.
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(Icons.person_outline, size: 17, color: c.accent),
-                const SizedBox(width: 9),
-                Expanded(
+                _StatusHeroCard(
+                  state: state,
+                  title: statusTitle,
+                  subtitle: heroSubtitle,
+                  rttMs: probe?.ok == true ? probe?.rttMs : null,
+                  portLabel: activePortLabel,
+                  autoSwitchLabel: settings.autoSwitchEnabled
+                      ? l.autoSwitchActiveBadge(settings.autoSwitchIntervalSeconds)
+                      : null,
+                  session: session,
+                ),
+                const SizedBox(height: 8),
+                _ServerPill(
+                  node: node,
+                  probe: probe,
+                  onTap: widget.onOpenServers,
+                ),
+                if (session == null) ...[
+                  const SizedBox(height: 8),
+                  AppCard(
+                    child: Row(
+                      children: [
+                        Icon(Icons.person_outline, size: 17, color: c.accent),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                auth.restoring ? l.restoringSession : l.signInToConnect,
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                l.signInToConnectHint,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 10.5, color: c.textSecondary),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SecondaryButton(
+                          key: const Key('openAccountButton'),
+                          label: l.openSettingsAccount,
+                          onPressed: widget.onOpenAccount,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (session != null && auth.sessionStale && auth.restoreFailed) ...[
+                  const SizedBox(height: 8),
+                  AppCard(
+                    child: Row(
+                      children: [
+                        Icon(Icons.cloud_off_outlined, size: 15, color: c.warn),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            l.sessionOfflineNote,
+                            style: TextStyle(fontSize: 11, color: c.textSecondary),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SecondaryButton(
+                          label: l.retry,
+                          onPressed: () => ref.read(authProvider.notifier).retryRestore(),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (tunnel.error != null) ...[
+                  const SizedBox(height: 8),
+                  ErrorBanner(
+                    message: localizeAppError(l, tunnel.error!.code),
+                    actionLabel: node != null && !tunnel.isBusy ? l.reconnect : null,
+                    onAction: node != null && !tunnel.isBusy ? _onPrimaryAction : null,
+                  ),
+                ],
+                if (Platform.isWindows && tunnel.error?.code == AppErrorCode.adminRequired) ...[
+                  const SizedBox(height: 8),
+                  AppCard(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.shield_outlined, size: 15, color: c.warn),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            l.adminHint,
+                            style: TextStyle(fontSize: 11, color: c.textSecondary, height: 1.35),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                CompactExpansion(
+                  icon: Icons.tune_rounded,
+                  title: l.connectionDetails,
+                  subtitle: '$activePortLabel · ${settings.autoSwitchEnabled ? l.autoSwitchActiveBadge(settings.autoSwitchIntervalSeconds) : l.autoSwitchOff}',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        auth.restoring ? l.restoringSession : l.signInToConnect,
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
+                      const ConnectionControls(compact: true),
+                      const SizedBox(height: 10),
+                      Divider(color: c.border, height: 1),
+                      const SizedBox(height: 10),
+                      _DetailRow(
+                        label: l.proxyProbe,
+                        value: probe == null
+                            ? l.probeNotRun
+                            : (probe.ok
+                                ? '${l.probeOk} · ${probe.rttMs != null ? formatLatency(probe.rttMs!) : '—'}'
+                                : l.probeFailedLabel),
+                        valueColor: probe == null
+                            ? c.textSecondary
+                            : (probe.ok ? c.success : (state == TunnelState.connected ? c.warn : c.danger)),
                       ),
-                      const SizedBox(height: 1),
-                      Text(
-                        l.signInToConnectHint,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 10.5, color: c.textSecondary),
+                      if (probe != null && !probe.ok && state == TunnelState.connected) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          l.probeKeptActive,
+                          style: TextStyle(fontSize: 10, color: c.warn),
+                        ),
+                      ],
+                      if (probe != null && probe.ok) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          probe.rttIsWarm ? l.warmRttHint : l.coldHttpHint,
+                          style: TextStyle(fontSize: 10, color: c.textMuted),
+                        ),
+                        const SizedBox(height: 8),
+                        _PhaseBreakdownGrid(probe: probe),
+                      ],
+                      const SizedBox(height: 8),
+                      _DetailRow(
+                        label: l.activeServer,
+                        value: node?.hostname ?? '—',
+                        ltr: true,
+                        valueColor: c.text,
+                      ),
+                      const SizedBox(height: 6),
+                      _DetailRow(
+                        label: l.activePortLabel,
+                        value: tunnel.activePort != null
+                            ? '${tunnel.activePort} · HTTPS CONNECT'
+                            : '${settings.proxyPortMode.primaryPort} · HTTPS CONNECT',
+                        ltr: true,
+                      ),
+                      if (tunnel.tunAddress != null && tunnel.tunAddress!.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        _DetailRow(
+                          label: l.tunnelAddress,
+                          value: tunnel.tunAddress!,
+                          ltr: true,
+                        ),
+                      ],
+                      const SizedBox(height: 6),
+                      _DetailRow(
+                        label: l.probeTargetLabel,
+                        value: '${SingboxConfigBuilder.defaultProbeTarget}:443',
+                        ltr: true,
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: SecondaryButton(
+                          label: _probing ? l.checking : l.runProbe,
+                          icon: Icons.network_check,
+                          onPressed: state == TunnelState.connected && !_probing ? _runProbe : null,
+                        ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                SecondaryButton(
-                  key: const Key('openAccountButton'),
-                  label: l.openSettingsAccount,
-                  onPressed: widget.onOpenAccount,
-                ),
               ],
             ),
           ),
-          const SizedBox(height: 8),
-        ],
-        if (session != null && auth.sessionStale && auth.restoreFailed) ...[
-          AppCard(
-            child: Row(
-              children: [
-                Icon(Icons.cloud_off_outlined, size: 15, color: c.warn),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    l.sessionOfflineNote,
-                    style: TextStyle(fontSize: 11, color: c.textSecondary),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SecondaryButton(
-                  label: l.retry,
-                  onPressed: () => ref.read(authProvider.notifier).retryRestore(),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-        ],
-        if (tunnel.error != null) ...[
-          ErrorBanner(
-            message: localizeAppError(l, tunnel.error!.code),
-            actionLabel: node != null && !tunnel.isBusy ? l.reconnect : null,
-            onAction: node != null && !tunnel.isBusy ? _onOrbTap : null,
-          ),
-          const SizedBox(height: 8),
-        ],
-        if (Platform.isWindows && tunnel.error?.code == AppErrorCode.adminRequired) ...[
-          AppCard(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.shield_outlined, size: 15, color: c.warn),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    l.adminHint,
-                    style: TextStyle(fontSize: 11, color: c.textSecondary, height: 1.35),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-        ],
-        _ServerPill(
-          node: node,
-          probe: probe,
-          onTap: widget.onOpenServers,
         ),
-        const SizedBox(height: 8),
-        CompactExpansion(
-          title: l.connectionDetails,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        // Bottom thumb-reach primary action dock.
+        Container(
+          decoration: BoxDecoration(
+            color: c.shellBg,
+            border: Border(top: BorderSide(color: c.border.withValues(alpha: 0.65))),
+          ),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+          child: NexRibbonConnectButton(
+            state: state,
+            isCancelling: tunnel.isCancelling,
+            canCancel: tunnel.canCancel,
+            title: buttonTitle,
+            subtitle: buttonSubtitle,
+            trailingLabel: trailingLabel,
+            onTap: _onPrimaryAction,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _StatusHeroCard extends StatelessWidget {
+  const _StatusHeroCard({
+    required this.state,
+    required this.title,
+    required this.subtitle,
+    required this.rttMs,
+    required this.portLabel,
+    required this.autoSwitchLabel,
+    required this.session,
+  });
+
+  final TunnelState state;
+  final String title;
+  final String subtitle;
+  final int? rttMs;
+  final String portLabel;
+  final String? autoSwitchLabel;
+  final AuthSession? session;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    final tint = stateColor(context, state);
+    final isConnected = state == TunnelState.connected;
+    final session = this.session;
+    final double? quotaProgress = (session == null || session.isUnlimited || session.trafficMax <= 0)
+        ? null
+        : (session.trafficUsed / session.trafficMax).clamp(0.0, 1.0);
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 280),
+      padding: const EdgeInsets.fromLTRB(13, 12, 13, 11),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isConnected
+              ? c.success.withValues(alpha: 0.35)
+              : (state == TunnelState.error
+                  ? c.danger.withValues(alpha: 0.35)
+                  : c.border),
+        ),
+        gradient: LinearGradient(
+          begin: AlignmentDirectional.topStart,
+          end: AlignmentDirectional.bottomEnd,
+          colors: [
+            tint.withValues(alpha: isConnected ? 0.08 : (state == TunnelState.disconnected ? 0.0 : 0.05)),
+            c.surface,
+          ],
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              _DetailRow(
-                label: l.proxyProbe,
-                value: probe == null
-                    ? l.probeNotRun
-                    : (probe.ok
-                        ? '${l.probeOk} · ${probe.rttMs != null ? formatLatency(probe.rttMs!) : '—'}'
-                        : l.probeFailedLabel),
-                valueColor: probe == null
-                    ? c.textSecondary
-                    : (probe.ok ? c.success : (state == TunnelState.connected ? c.warn : c.danger)),
+              StatusDot(state: state, size: 8.5),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.35,
+                    color: c.text,
+                  ),
+                ),
               ),
-              if (probe != null && !probe.ok && state == TunnelState.connected) ...[
-                const SizedBox(height: 3),
-                Text(
-                  l.probeKeptActive,
-                  style: TextStyle(fontSize: 10, color: c.warn),
+              if (isConnected && rttMs != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: (rttMs! < 200 ? c.successDim : (rttMs! < 550 ? c.warnDim : c.dangerDim)),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: Text(
+                      formatLatency(rttMs!),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: rttMs! < 200 ? c.success : (rttMs! < 550 ? c.warn : c.danger),
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
                 ),
               ],
-              if (probe != null && probe.ok) ...[
-                const SizedBox(height: 3),
-                Text(
-                  probe.rttIsWarm ? l.warmRttHint : l.coldHttpHint,
-                  style: TextStyle(fontSize: 10, color: c.textMuted),
-                ),
-                const SizedBox(height: 8),
-                _PhaseBreakdownGrid(probe: probe),
-              ],
-              const SizedBox(height: 8),
-              _DetailRow(
-                label: l.activeServer,
-                value: node?.hostname ?? '—',
-                ltr: true,
-                valueColor: c.text,
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            subtitle,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: state == TunnelState.error ? c.danger : c.textSecondary,
+              height: 1.25,
+            ),
+          ),
+          const SizedBox(height: 9),
+          Wrap(
+            spacing: 6,
+            runSpacing: 5,
+            children: [
+              _MetaPill(
+                icon: Icons.lan_outlined,
+                text: portLabel,
+                color: c.textSecondary,
+                bg: c.surfaceMuted,
               ),
-              if (tunnel.tunAddress != null && tunnel.tunAddress!.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                _DetailRow(
-                  label: l.tunnelAddress,
-                  value: tunnel.tunAddress!,
-                  ltr: true,
+              if (autoSwitchLabel != null)
+                _MetaPill(
+                  icon: Icons.sync_rounded,
+                  text: autoSwitchLabel!,
+                  color: c.accent,
+                  bg: c.accentDim,
+                ),
+              if (session != null)
+                _MetaPill(
+                  icon: Icons.workspace_premium_outlined,
+                  text: session.isPremium ? l.planPro : l.planFree,
+                  color: session.isPremium ? c.accent : c.textSecondary,
+                  bg: session.isPremium ? c.accentDim : c.surfaceMuted,
+                ),
+            ],
+          ),
+          if (session != null) ...[
+            const SizedBox(height: 9),
+            Row(
+              children: [
+                Text(
+                  l.dataUsed,
+                  style: TextStyle(fontSize: 10, color: c.textMuted, fontWeight: FontWeight.w500),
+                ),
+                const Spacer(),
+                Text(
+                  session.isUnlimited
+                      ? l.unlimited
+                      : l.quotaOf(
+                          '\u2066${formatBytes(session.trafficUsed)}\u2069',
+                          '\u2066${formatBytes(session.trafficMax)}\u2069',
+                        ),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: c.textSecondary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ],
-              const SizedBox(height: 6),
-              _DetailRow(label: l.protocolName, value: '443 · HTTPS CONNECT', ltr: true),
-              const SizedBox(height: 6),
-              _DetailRow(label: l.probeTargetLabel, value: 'cp.cloudflare.com:443', ltr: true),
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: SecondaryButton(
-                  label: _probing ? l.checking : l.runProbe,
-                  icon: Icons.network_check,
-                  onPressed: state == TunnelState.connected && !_probing ? _runProbe : null,
+            ),
+            if (quotaProgress != null) ...[
+              const SizedBox(height: 4),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: LinearProgressIndicator(
+                  value: quotaProgress,
+                  minHeight: 3.5,
+                  backgroundColor: c.surfaceMuted,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    quotaProgress > 0.9 ? c.danger : c.accent,
+                  ),
                 ),
               ),
             ],
-          ),
-        ),
-        if (session != null) ...[
-          const SizedBox(height: 8),
-          _QuotaCard(session: session),
+          ],
         ],
-      ],
+      ),
+    );
+  }
+}
+
+class _MetaPill extends StatelessWidget {
+  const _MetaPill({
+    required this.icon,
+    required this.text,
+    required this.color,
+    required this.bg,
+  });
+
+  final IconData icon;
+  final String text;
+  final Color color;
+  final Color bg;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11.5, color: color),
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 10.2,
+              fontWeight: FontWeight.w600,
+              color: color,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -340,7 +671,7 @@ class _PhaseBreakdownGrid extends StatelessWidget {
                     ? Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                         decoration: BoxDecoration(
-                          color: c.surfaceInset,
+                          color: c.surface,
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: c.border),
                         ),
@@ -388,245 +719,6 @@ class _PhaseBreakdownGrid extends StatelessWidget {
       ],
     );
   }
-}
-
-class _PowerOrb extends StatefulWidget {
-  const _PowerOrb({
-    required this.state,
-    required this.label,
-    required this.onTap,
-  });
-
-  final TunnelState state;
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  State<_PowerOrb> createState() => _PowerOrbState();
-}
-
-class _PowerOrbState extends State<_PowerOrb> with SingleTickerProviderStateMixin {
-  late final AnimationController _ringController;
-  bool _hovered = false;
-  bool _pressed = false;
-  bool _focused = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _ringController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 2),
-    );
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _syncAnimation();
-  }
-
-  @override
-  void didUpdateWidget(covariant _PowerOrb oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.state != widget.state) _syncAnimation();
-  }
-
-  void _syncAnimation() {
-    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final busy = widget.state == TunnelState.connecting ||
-        widget.state == TunnelState.switching ||
-        widget.state == TunnelState.disconnecting;
-    final connected = widget.state == TunnelState.connected;
-
-    if (reduceMotion) {
-      _ringController.stop();
-      _ringController.value = 0;
-      return;
-    }
-    if (busy) {
-      _ringController.duration = const Duration(milliseconds: 2200);
-      if (!_ringController.isAnimating) _ringController.repeat();
-    } else if (connected) {
-      _ringController.duration = const Duration(seconds: 24);
-      if (!_ringController.isAnimating) _ringController.repeat();
-    } else {
-      _ringController.stop();
-      _ringController.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _ringController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final connected = widget.state == TunnelState.connected;
-    final busy = widget.state == TunnelState.connecting ||
-        widget.state == TunnelState.switching ||
-        widget.state == TunnelState.disconnecting;
-    final isError = widget.state == TunnelState.error;
-
-    final List<Color> gradient;
-    final Color ink;
-    if (connected) {
-      gradient = [c.orbConnA, c.orbConnB];
-      ink = const Color(0xFF231308);
-    } else if (busy) {
-      gradient = [c.orbWarnA, c.orbWarnB];
-      ink = const Color(0xFF14110A);
-    } else {
-      gradient = [c.orbIdleA, c.orbIdleB];
-      ink = c.text;
-    }
-
-    final ringColor = connected
-        ? c.accentGlow
-        : (busy ? c.warn : (isError ? c.danger.withValues(alpha: 0.45) : c.borderStrong));
-    final dashedColor = connected
-        ? c.accent.withValues(alpha: 0.42)
-        : (busy ? c.warn.withValues(alpha: 0.8) : c.borderStrong.withValues(alpha: 0.45));
-
-    final scale = _pressed ? 0.96 : (_hovered ? 1.03 : 1.0);
-
-    return SizedBox(
-      width: 132,
-      height: 132,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 300),
-            width: 132,
-            height: 132,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(color: ringColor),
-            ),
-          ),
-          RepaintBoundary(
-            child: RotationTransition(
-              turns: _ringController,
-              child: CustomPaint(
-                size: const Size.square(112),
-                painter: _DashedRingPainter(dashedColor),
-              ),
-            ),
-          ),
-          Semantics(
-            button: true,
-            label: widget.label,
-            child: FocusableActionDetector(
-              onShowFocusHighlight: (v) => setState(() => _focused = v),
-              onShowHoverHighlight: (v) => setState(() => _hovered = v),
-              mouseCursor: SystemMouseCursors.click,
-              shortcuts: const <ShortcutActivator, Intent>{
-                SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-                SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-              },
-              actions: <Type, Action<Intent>>{
-                ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) {
-                  widget.onTap();
-                  return null;
-                }),
-              },
-              child: GestureDetector(
-                key: const Key('powerOrb'),
-                onTapDown: (_) => setState(() => _pressed = true),
-                onTapUp: (_) => setState(() => _pressed = false),
-                onTapCancel: () => setState(() => _pressed = false),
-                onTap: widget.onTap,
-                child: AnimatedScale(
-                  scale: scale,
-                  duration: const Duration(milliseconds: 140),
-                  curve: Curves.easeOutCubic,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 280),
-                    width: 94,
-                    height: 94,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: RadialGradient(
-                        center: const Alignment(-0.35, -0.45),
-                        radius: 0.95,
-                        colors: gradient,
-                      ),
-                      border: Border.all(
-                        color: _focused
-                            ? c.accent
-                            : (connected ? Colors.white24 : c.borderStrong),
-                        width: _focused ? 2.0 : 1.0,
-                      ),
-                      boxShadow: [
-                        if (connected)
-                          BoxShadow(color: c.accentGlow, blurRadius: 24, spreadRadius: 1)
-                        else if (busy)
-                          BoxShadow(color: c.warnDim, blurRadius: 20)
-                        else
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.2),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
-                          ),
-                      ],
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.power_settings_new, size: 28, color: ink),
-                        const SizedBox(height: 3),
-                        Text(
-                          widget.label.toUpperCase(),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 0.35,
-                            color: connected || busy ? ink : c.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DashedRingPainter extends CustomPainter {
-  const _DashedRingPainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final radius = size.width / 2;
-    final center = Offset(radius, radius);
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
-
-    const dashes = 28;
-    const sweep = (2 * math.pi) / dashes;
-    final rect = Rect.fromCircle(center: center, radius: radius - 0.5);
-    for (var i = 0; i < dashes; i++) {
-      canvas.drawArc(rect, i * sweep, sweep * 0.45, false, paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DashedRingPainter oldDelegate) =>
-      oldDelegate.color != color;
 }
 
 class _ServerPill extends StatelessWidget {
@@ -748,66 +840,6 @@ class _DetailRow extends StatelessWidget {
           child: ltr ? Directionality(textDirection: TextDirection.ltr, child: text) : text,
         ),
       ],
-    );
-  }
-}
-
-class _QuotaCard extends StatelessWidget {
-  const _QuotaCard({required this.session});
-
-  final AuthSession session;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    final c = context.colors;
-    final bool isPremium = session.isPremium;
-    final bool unlimited = session.isUnlimited;
-    final int used = session.trafficUsed;
-    final int max = session.trafficMax;
-    final double? progress = unlimited || max <= 0 ? null : (used / max).clamp(0.0, 1.0);
-    return AppCard(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              SectionLabel(l.dataUsed),
-              const Spacer(),
-              StatusBadge(
-                text: isPremium ? l.planPro : l.planFree,
-                foreground: isPremium ? c.accent : c.textSecondary,
-                background: isPremium ? c.accentDim : c.surfaceMuted,
-              ),
-            ],
-          ),
-          const SizedBox(height: 5),
-          Text(
-            unlimited
-                ? l.unlimited
-                : l.quotaOf('\u2066${formatBytes(used)}\u2069', '\u2066${formatBytes(max)}\u2069'),
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: c.text,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-          if (progress != null) ...[
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 4.5,
-                backgroundColor: c.surfaceMuted,
-                valueColor: AlwaysStoppedAnimation<Color>(progress > 0.9 ? c.danger : c.accent),
-              ),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }

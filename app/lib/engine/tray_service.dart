@@ -68,6 +68,7 @@ class _WindowsTrayHostState extends ConsumerState<WindowsTrayHost>
         TunnelState.connected => 'assets/icons/tray_connected.ico',
         TunnelState.connecting ||
         TunnelState.switching ||
+        TunnelState.reconnecting ||
         TunnelState.disconnecting =>
           'assets/icons/tray_connecting.ico',
         TunnelState.error => 'assets/icons/tray_error.ico',
@@ -83,6 +84,7 @@ class _WindowsTrayHostState extends ConsumerState<WindowsTrayHost>
           : 'NexVPN — Connected',
       TunnelState.connecting => 'NexVPN — Connecting...',
       TunnelState.switching => 'NexVPN — Switching...',
+      TunnelState.reconnecting => 'NexVPN — Reconnecting...',
       TunnelState.disconnecting => 'NexVPN — Disconnecting...',
       TunnelState.error => 'NexVPN — Connection failed',
       TunnelState.disconnected => 'NexVPN — Not connected',
@@ -105,13 +107,14 @@ class _WindowsTrayHostState extends ConsumerState<WindowsTrayHost>
       if (snap.state != _lastMenuState) {
         _lastMenuState = snap.state;
         final isConnected = snap.state == TunnelState.connected;
-        final isBusy = snap.isBusy;
         await trayManager.setContextMenu(Menu(items: <MenuItem>[
           MenuItem(key: _kOpen, label: 'Open NexVPN'),
           MenuItem(
             key: _kToggle,
-            label: isConnected ? 'Disconnect' : 'Connect',
-            disabled: isBusy,
+            label: isConnected
+                ? 'Disconnect'
+                : (snap.canCancel ? 'Cancel' : 'Connect'),
+            disabled: snap.state == TunnelState.disconnecting || snap.isCancelling,
           ),
           MenuItem.separator(),
           MenuItem(key: _kExit, label: 'Exit'),
@@ -135,6 +138,10 @@ class _WindowsTrayHostState extends ConsumerState<WindowsTrayHost>
     final notifier = ref.read(tunnelProvider.notifier);
     if (snap.state == TunnelState.connected) {
       await notifier.disconnect();
+      return;
+    }
+    if (snap.canCancel) {
+      await notifier.cancel();
       return;
     }
     if (snap.isBusy) return;

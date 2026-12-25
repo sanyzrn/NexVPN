@@ -9,6 +9,11 @@ class WindscribeConstants {
   static const String platform = 'chrome';
   static const int sessionTypeId = 2;
   static const int proxyPort = 443;
+  static const int altProxyPort = 9443;
+
+  /// Verified HTTPS CONNECT proxy ports from Windscribe/browser-extension-mv3
+  /// (`export type ProxyPort = 443 | 9443`).
+  static const List<int> supportedProxyPorts = <int>[443, 9443];
 
   /// Primary and static backup base domains (official browser extension).
   static const List<String> baseDomains = <String>[
@@ -55,5 +60,8 @@ class WindscribeConstants {
   static const int errorNotAvailable = 705;
   static const int errorAccountSuspended = 706;
   static const int errorIpBlocked = 707;
+  static const int errorAuthTokenInvalid = 708;
   static const int errorMissingAuthHash = 1337;
+  static const int errorTwoFactorRequired = 1340;
+  static const int errorTwoFactorInvalid = 1341;
 }

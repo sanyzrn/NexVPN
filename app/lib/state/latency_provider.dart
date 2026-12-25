@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/domain/server_node.dart';
+import '../core/domain/tunnel_engine.dart';
 import '../core/domain/vpn_provider.dart';
 import '../engine/latency_service.dart';
 import 'auth_controller.dart';
 import 'providers.dart';
+import 'settings_controller.dart';
+import 'tunnel_provider.dart';
 
 class LatencyState {
   const LatencyState({
@@ -158,12 +161,16 @@ class LatencyNotifier extends Notifier<LatencyState> {
     }
     if (unlockedByDc.isEmpty) return;
 
+    final ports = ref.read(settingsProvider).proxyPortMode.candidatePorts();
+    final primaryPort = ports.first;
+    final excludeTunIp = ref.read(tunnelProvider).tunAddress;
+
     final targets = <String>[];
     for (final group in unlockedByDc.values) {
       final ordered = orderSiblingsByLatency(group, state.byHost);
       final host = ordered.first.hostname;
       final existing = state.byHost[host];
-      if (!force && existing != null && existing.isFresh()) continue;
+      if (!force && existing != null && existing.isFresh(expectedPort: primaryPort)) continue;
       targets.add(host);
     }
     if (targets.isEmpty) return;
@@ -181,7 +188,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
 
     final nextMap = Map<String, HostLatencyEntry>.from(state.byHost);
     for (final host in targets) {
-      nextMap[host] = HostLatencyEntry(host: host, state: HostLatencyState.measuring);
+      nextMap[host] = HostLatencyEntry(host: host, state: HostLatencyState.measuring, port: primaryPort);
     }
     state = state.copyWith(
       byHost: nextMap,
@@ -192,15 +199,23 @@ class LatencyNotifier extends Notifier<LatencyState> {
 
     final prober = ref.read(latencyProberProvider);
     var done = 0;
+    final retryAltTargets = <String>[];
     try {
       await prober.probeHosts(
         hosts: targets,
         credentials: creds,
+        port: primaryPort,
         timeoutMs: 3200,
         concurrency: 6,
+        excludeTunIp: excludeTunIp,
         isCancelled: () => _disposed || gen != _sweepGen,
         onResult: (entry) {
           if (_disposed || gen != _sweepGen) return;
+          if (ports.length > 1 &&
+              entry.state == HostLatencyState.unreachable &&
+              entry.status != ProbeStatus.dnsError) {
+            retryAltTargets.add(entry.host);
+          }
           done++;
           final updated = Map<String, HostLatencyEntry>.from(state.byHost)
             ..[entry.host] = entry;
@@ -211,6 +226,26 @@ class LatencyNotifier extends Notifier<LatencyState> {
           );
         },
       );
+      // In Auto port mode, re-check non-DNS failures on the alternate verified port (9443/443).
+      if (ports.length > 1 && retryAltTargets.isNotEmpty && !_disposed && gen == _sweepGen) {
+        await prober.probeHosts(
+          hosts: retryAltTargets,
+          credentials: creds,
+          port: ports[1],
+          timeoutMs: 3000,
+          concurrency: 6,
+          excludeTunIp: excludeTunIp,
+          isCancelled: () => _disposed || gen != _sweepGen,
+          onResult: (entry) {
+            if (_disposed || gen != _sweepGen) return;
+            if (entry.state == HostLatencyState.reachable) {
+              final updated = Map<String, HostLatencyEntry>.from(state.byHost)
+                ..[entry.host] = entry;
+              state = state.copyWith(byHost: updated);
+            }
+          },
+        );
+      }
     } finally {
       if (!_disposed && gen == _sweepGen) {
         state = state.copyWith(sweeping: false);

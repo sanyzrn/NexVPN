@@ -118,6 +118,20 @@ func LastKnownProxyIP(hostname string) (string, bool) {
 	return entry.ip, true
 }
 
+// InvalidateProxyIP clears a cached IPv4 mapping only if it still matches badIP
+// (e.g. after a TCP/TLS/timeout failure against a stale rotated server IP) so
+// subsequent lookups re-query OS/DoH DNS instead of pinning a dead address.
+func InvalidateProxyIP(hostname, badIP string) {
+	if hostname == "" || badIP == "" {
+		return
+	}
+	knownIPsMu.Lock()
+	if entry, ok := knownIPs[hostname]; ok && entry.ip == badIP {
+		delete(knownIPs, hostname)
+	}
+	knownIPsMu.Unlock()
+}
+
 func freshCachedProxyIP(hostname string) (string, bool) {
 	knownIPsMu.RLock()
 	entry, ok := knownIPs[hostname]
