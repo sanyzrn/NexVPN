@@ -48,6 +48,10 @@ class MainActivity : FlutterActivity() {
                         call.argument<Boolean>("detailed") ?: false,
                         result,
                     )
+                    "probeHosts" -> handleProbeHosts(
+                        call.argument<String>("request") ?: "{}",
+                        result,
+                    )
                     else -> result.notImplemented()
                 }
             }
@@ -138,16 +142,29 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun handleProbeHosts(requestJson: String, result: MethodChannel.Result) {
+        probeHostsExecutor.execute {
+            try {
+                val json = Mobile.probeHostsJSON(requestJson)
+                runOnUiThread { result.success(json) }
+            } catch (t: Throwable) {
+                runOnUiThread { result.success("[]") }
+            }
+        }
+    }
+
     override fun onDestroy() {
         pendingStartResult = null
         pendingConfig = null
         TunnelBridge.setEventSink(null)
         TunnelBridge.cancelPendingStart()
         executor.shutdown()
+        probeHostsExecutor.shutdown()
         super.onDestroy()
     }
 
     companion object {
         private const val REQUEST_VPN = 4011
+        private val probeHostsExecutor = Executors.newSingleThreadExecutor()
     }
 }

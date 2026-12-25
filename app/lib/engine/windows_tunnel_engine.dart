@@ -8,11 +8,15 @@ import '../core/logging/redacted_logger.dart';
 
 /// Windows engine: drives `singbox-core.exe` over stdin/stdout.
 ///
-/// The GUI stays unelevated. When [probeConfigJson] is provided, an unelevated
-/// `--precheck` validates reachability and proxy auth before triggering the
-/// UAC prompt so bad credentials never prompt for admin or touch routes.
-/// The elevated core receives config JSON strictly in memory over an
-/// ACL-protected Named Pipe relay.
+/// The GUI stays unelevated. When `NexVPNService` is installed, `singbox-core.exe`
+/// connects over the ACL-protected Named Pipe with zero UAC prompts. In
+/// portable/dev runs without the service, `singbox-core.exe` transparently falls
+/// back to its on-demand UAC Named Pipe relay.
+///
+/// Endpoint selection and auth verification now happen via lightweight direct
+/// HTTPS CONNECT batch probes (`--probe-batch`) before calling [start], so we
+/// no longer waste 3–10 seconds spawning a redundant full sing-box precheck
+/// subprocess or tearing down/restarting WinTUN.
 class WindowsTunnelEngine implements TunnelEngine {
   WindowsTunnelEngine({RedactedLogger? logger}) : _logger = logger;
 
@@ -54,100 +58,12 @@ class WindowsTunnelEngine implements TunnelEngine {
     return null;
   }
 
-  Future<void> _runPrecheck(String corePath, String probeConfigJson) async {
-    _logger?.info('running unelevated precheck');
-    final Process proc;
-    try {
-      proc = await Process.start(corePath, const <String>['--precheck'], runInShell: false);
-    } catch (err) {
-      throw AppError(AppErrorCode.coreUnavailable, detail: _sanitizeLine(err.toString()));
-    }
-    ProbeResult? probeResult;
-    AppError? coreError;
-
-    final stderrDone = proc.stderr
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen((line) {
-          final safe = _sanitizeLine(line);
-          if (safe.isNotEmpty) _logger?.warn('precheck: $safe');
-        }, onError: (_) {})
-        .asFuture<void>()
-        .catchError((_) {});
-
-    final stdoutDone = proc.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen((line) {
-          if (line.trim().isEmpty) return;
-          try {
-            final decoded = jsonDecode(line);
-            if (decoded is! Map) return;
-            final map = Map<String, dynamic>.from(decoded);
-            if (map['event'] == 'probe' && map['probe'] is Map) {
-              probeResult = ProbeResult.fromJson(Map<String, dynamic>.from(map['probe'] as Map));
-            } else if (map['event'] == 'error') {
-              coreError = _mapCoreError(
-                (map['code'] ?? '').toString(),
-                (map['message'] ?? '').toString(),
-              );
-            }
-          } catch (_) {
-            final safe = _sanitizeLine(line);
-            if (safe.isNotEmpty) _logger?.warn('precheck: $safe');
-          }
-        }, onError: (_) {})
-        .asFuture<void>()
-        .catchError((_) {});
-
-    try {
-      proc.stdin.writeln(probeConfigJson);
-      await proc.stdin.flush();
-      await proc.stdin.close();
-    } catch (_) {
-      proc.kill();
-      throw const AppError(AppErrorCode.coreStartFailed, detail: 'precheck stdin failed');
-    }
-
-    try {
-      await proc.exitCode.timeout(const Duration(seconds: 20));
-      await Future.wait(<Future<void>>[stdoutDone, stderrDone]).timeout(const Duration(seconds: 2));
-    } on TimeoutException {
-      proc.kill();
-      throw const AppError(AppErrorCode.probeTimeout, detail: 'precheck timed out');
-    }
-
-    if (probeResult != null) {
-      final res = probeResult!;
-      if (res.ok) {
-        _logger?.info('precheck passed rtt=${res.rttMs}ms total=${res.totalMs}ms');
-        return;
-      }
-      switch (res.status) {
-        case ProbeStatus.proxyAuthRequired:
-          throw AppError(AppErrorCode.proxyAuthRequired, detail: res.error);
-        case ProbeStatus.tlsError:
-          throw AppError(AppErrorCode.tlsError, detail: res.error);
-        case ProbeStatus.timeout:
-          throw AppError(AppErrorCode.probeTimeout, detail: res.error);
-        case ProbeStatus.connectFailed:
-        case ProbeStatus.ok:
-          throw AppError(AppErrorCode.probeFailed, detail: res.error);
-      }
-    }
-    if (coreError != null) throw coreError!;
-    throw const AppError(AppErrorCode.probeFailed, detail: 'precheck failed without result');
-  }
-
   @override
   Future<void> start(String configJson, {String? probeConfigJson}) async {
     await stop();
     final corePath = await resolveCorePath();
     if (corePath == null) {
       throw const AppError(AppErrorCode.coreUnavailable, detail: 'singbox-core.exe not found');
-    }
-    if (probeConfigJson != null && probeConfigJson.isNotEmpty) {
-      await _runPrecheck(corePath, probeConfigJson);
     }
 
     _startedOk = false;
@@ -187,8 +103,9 @@ class WindowsTunnelEngine implements TunnelEngine {
     }
 
     try {
-      // Allow enough time for the user to approve the Windows UAC prompt.
-      await _startCompleter!.future.timeout(const Duration(seconds: 60));
+      // Generous timeout handles first-time portable UAC prompt approval while
+      // service-backed connections normally complete in ~2-3 seconds.
+      await _startCompleter!.future.timeout(const Duration(seconds: 45));
       _startedOk = true;
     } on TimeoutException {
       await stop();
@@ -308,7 +225,7 @@ class WindowsTunnelEngine implements TunnelEngine {
   @override
   Future<ProbeResult> probe({
     String targetHost = 'cp.cloudflare.com',
-    int timeoutMs = 8000,
+    int timeoutMs = 6000,
     bool detailed = false,
   }) async {
     final process = _process;
@@ -331,7 +248,7 @@ class WindowsTunnelEngine implements TunnelEngine {
       return ProbeResult.failure(ProbeStatus.connectFailed, 'cannot send probe command');
     }
     try {
-      return await completer.future.timeout(Duration(milliseconds: safeTimeout + 4000));
+      return await completer.future.timeout(Duration(milliseconds: safeTimeout + 3000));
     } on TimeoutException {
       return ProbeResult.failure(ProbeStatus.timeout, 'probe command timed out');
     } finally {

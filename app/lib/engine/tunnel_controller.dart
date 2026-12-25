@@ -8,6 +8,7 @@ import '../core/domain/tunnel_engine.dart';
 import '../core/domain/vpn_provider.dart';
 import '../core/logging/redacted_logger.dart';
 import '../core/storage/secure_credential_store.dart';
+import 'latency_service.dart';
 
 /// Snapshot of the tunnel state for the UI.
 class TunnelSnapshot {
@@ -40,20 +41,29 @@ class TunnelSnapshot {
 /// with an error state on failure or unexpected core termination.
 ///
 /// The controller only reports `connected` after the platform tunnel started
-/// and a real probe through the `proxy` outbound succeeded. On HTTP 407 it
-/// refreshes `ServerCredentials` once; on timeout/TLS/connect failures it
-/// fails over to sibling hosts in the same datacenter.
+/// and a real probe through the `proxy` outbound succeeded. Before creating
+/// TUN/VPN, it can race unlocked sibling hosts via [HostLatencyProber] (zero
+/// TUN) so the fastest reachable host leads the `urltest` pool and `407`
+/// credentials refresh before touching system routes.
+///
+/// A single manual probe timeout never disconnects an otherwise healthy tunnel.
 class TunnelController {
   TunnelController({
     required VpnProvider provider,
     required TunnelEngine engine,
     required CredentialStore store,
     SingboxConfigBuilder? configBuilder,
+    HostLatencyProber? latencyProber,
+    void Function(List<HostLatencyEntry>)? onHostsMeasured,
+    Map<String, HostLatencyEntry> Function()? latencySnapshot,
     RedactedLogger? logger,
   })  : _provider = provider,
         _engine = engine,
         _store = store,
         _configBuilder = configBuilder ?? SingboxConfigBuilder(),
+        _latencyProber = latencyProber,
+        _onHostsMeasured = onHostsMeasured,
+        _latencySnapshot = latencySnapshot,
         _logger = logger {
     _eventSub = _engine.events.listen(_onEngineEvent);
   }
@@ -62,6 +72,9 @@ class TunnelController {
   final TunnelEngine _engine;
   final CredentialStore _store;
   final SingboxConfigBuilder _configBuilder;
+  final HostLatencyProber? _latencyProber;
+  final void Function(List<HostLatencyEntry>)? _onHostsMeasured;
+  final Map<String, HostLatencyEntry> Function()? _latencySnapshot;
   final RedactedLogger? _logger;
 
   StreamSubscription<EngineEvent>? _eventSub;
@@ -131,14 +144,16 @@ class TunnelController {
     required AuthSession session,
     required ServerNode node,
     List<ServerNode> siblings = const <ServerNode>[],
+    List<({ServerNode node, List<ServerNode> siblings})> fallbackCandidates =
+        const <({ServerNode node, List<ServerNode> siblings})>[],
   }) async {
     if (isBusy) return;
     final gen = ++_opGen;
     await _establish(
       gen: gen,
       session: session,
-      node: node,
-      siblings: siblings,
+      primary: (node: node, siblings: siblings),
+      fallbacks: fallbackCandidates,
       switching: _state == TunnelState.connected,
     );
   }
@@ -153,22 +168,16 @@ class TunnelController {
   Future<void> _establish({
     required int gen,
     required AuthSession session,
-    required ServerNode node,
-    required List<ServerNode> siblings,
+    required ({ServerNode node, List<ServerNode> siblings}) primary,
+    required List<({ServerNode node, List<ServerNode> siblings})> fallbacks,
     required bool switching,
   }) async {
-    final candidates = <ServerNode>[
-      node,
-      ...siblings.where(
-        (s) => s.dcId == node.dcId && s.hostname != node.hostname && !s.locked,
-      ),
-    ];
     _state = switching ? TunnelState.switching : TunnelState.connecting;
     _error = null;
     _probe = null;
     _activeHost = null;
     _tunAddress = null;
-    _node = node;
+    _node = primary.node;
     _notify();
 
     ProxyCredentials credentials;
@@ -182,52 +191,142 @@ class TunnelController {
     }
     if (gen != _opGen) return;
 
-    final siblingHosts = candidates.map((c) => c.hostname).toList(growable: false);
+    // Bound total datacenter attempts (preferred + up to 1 fallback alternative).
+    final dcAttempts = <({ServerNode node, List<ServerNode> siblings})>[
+      primary,
+      for (final fb in fallbacks)
+        if (fb.node.dcId != primary.node.dcId) fb,
+    ];
+    final maxDcAttempts = dcAttempts.length > 2 ? 2 : dcAttempts.length;
+
     AppError? lastError;
-    // Try starting the pooled tunnel (all unlocked same-DC siblings via
-    // urltest) so failover stays inside one TUN/VPN without restarting it.
-    // On HTTP 407, refresh credentials once and retry; on elevation cancelled
-    // or non-failover errors, stop immediately.
-    var refreshed = false;
-    while (true) {
+    var credRefreshed = false;
+
+    for (var i = 0; i < maxDcAttempts; i++) {
+      final attempt = dcAttempts[i];
       if (gen != _opGen) return;
-      _node = node;
+      final candidates = <ServerNode>[
+        attempt.node,
+        ...attempt.siblings.where(
+          (s) => s.dcId == attempt.node.dcId && s.hostname != attempt.node.hostname && !s.locked,
+        ),
+      ];
+      _node = attempt.node;
       _notify();
-      try {
-        await _startAndProbe(gen, node, credentials, siblingHosts);
+
+      while (true) {
         if (gen != _opGen) return;
-        _activeHost = node.hostname;
-        _state = TunnelState.connected;
-        _error = null;
-        _logger?.info(
-          'connected host=${node.hostname} pool=${siblingHosts.length} '
-          'rtt=${_probe?.rttMs}ms warm=${_probe?.rttIsWarm == true} '
-          'total=${_probe?.totalMs ?? _probe?.rttMs}ms',
-        );
-        _notify();
-        return;
-      } on AppError catch (err) {
-        if (gen != _opGen) return;
-        if (err.code == AppErrorCode.proxyAuthRequired && !refreshed) {
-          refreshed = true;
-          _logger?.warn('proxy returned 407; refreshing credentials once');
-          await _safeStop();
-          try {
-            credentials = await _loadCredentials(session, forceRefresh: true);
-          } on AppError catch (refreshErr) {
+        // Pre-order siblings via lightweight direct probe (zero TUN) so the
+        // fastest healthy host leads the urltest pool instead of stalling on a
+        // dead sibling.
+        var ordered = candidates;
+        if (_latencyProber != null) {
+          final existing = _latencySnapshot?.call() ?? const <String, HostLatencyEntry>{};
+          final needProbe = candidates.any((n) => !(existing[n.hostname]?.isFresh() ?? false));
+          if (needProbe) {
+            final toProbe = candidates.take(6).map((c) => c.hostname).toList(growable: false);
+            _logger?.info('probing ${toProbe.length} sibling host(s) for dc=${attempt.node.dcId}');
+            final measured = await _latencyProber.probeHosts(
+              hosts: toProbe,
+              credentials: credentials,
+              timeoutMs: 3200,
+              concurrency: 6,
+              isCancelled: () => gen != _opGen,
+            );
             if (gen != _opGen) return;
-            _fail(refreshErr);
-            return;
+            if (measured.isNotEmpty) {
+              _onHostsMeasured?.call(measured);
+              final authFailed = measured.every((m) => m.state == HostLatencyState.authError);
+              if (authFailed && !credRefreshed) {
+                credRefreshed = true;
+                _logger?.warn('sibling probe returned 407; refreshing credentials once');
+                try {
+                  credentials = await _loadCredentials(session, forceRefresh: true);
+                } on AppError catch (refreshErr) {
+                  if (gen != _opGen) return;
+                  await _safeStop();
+                  _fail(refreshErr);
+                  return;
+                }
+                continue;
+              }
+              final merged = <String, HostLatencyEntry>{
+                ...existing,
+                for (final m in measured) m.host: m,
+              };
+              ordered = orderSiblingsByLatency(candidates, merged);
+              // Keep reachable hosts first and drop known unreachable ones only
+              // when at least one reachable sibling exists.
+              final reachableOnly = ordered
+                  .where((n) => merged[n.hostname]?.state == HostLatencyState.reachable)
+                  .toList(growable: false);
+              if (reachableOnly.isNotEmpty) {
+                ordered = reachableOnly;
+              } else if (measured.isNotEmpty &&
+                  measured.every((m) => m.state == HostLatencyState.unreachable)) {
+                lastError = const AppError(AppErrorCode.probeTimeout, detail: 'no reachable host in location');
+                break; // Move directly to fallback DC without touching TUN!
+              }
+            }
+          } else {
+            ordered = orderSiblingsByLatency(candidates, existing);
           }
-          continue;
         }
-        lastError = err;
-        await _safeStop();
-        _fail(lastError);
-        return;
+
+        final primaryNode = ordered.first;
+        final siblingHosts = ordered.map((c) => c.hostname).toList(growable: false);
+        _node = primaryNode;
+        _notify();
+
+        try {
+          await _startAndProbe(gen, primaryNode, credentials, siblingHosts);
+          if (gen != _opGen) return;
+          _activeHost = primaryNode.hostname;
+          _state = TunnelState.connected;
+          _error = null;
+          _logger?.info(
+            'connected host=${primaryNode.hostname} pool=${siblingHosts.length} '
+            'rtt=${_probe?.rttMs}ms warm=${_probe?.rttIsWarm == true} '
+            'total=${_probe?.totalMs ?? _probe?.rttMs}ms',
+          );
+          _notify();
+          return;
+        } on AppError catch (err) {
+          if (gen != _opGen) return;
+          if (err.code == AppErrorCode.proxyAuthRequired && !credRefreshed) {
+            credRefreshed = true;
+            _logger?.warn('proxy returned 407; refreshing credentials once');
+            await _safeStop();
+            try {
+              credentials = await _loadCredentials(session, forceRefresh: true);
+            } on AppError catch (refreshErr) {
+              if (gen != _opGen) return;
+              _fail(refreshErr);
+              return;
+            }
+            continue;
+          }
+          lastError = err;
+          await _safeStop();
+          if (_canFallbackToAnotherDc(err) && i + 1 < maxDcAttempts) {
+            _logger?.warn('dc=${attempt.node.dcId} failed (${err.code.name}); trying fallback location');
+            break;
+          }
+          _fail(lastError);
+          return;
+        }
       }
     }
+
+    if (gen != _opGen) return;
+    await _safeStop();
+    _fail(lastError ?? const AppError(AppErrorCode.probeTimeout));
   }
+
+  bool _canFallbackToAnotherDc(AppError err) =>
+      err.code == AppErrorCode.probeTimeout ||
+      err.code == AppErrorCode.probeFailed ||
+      err.code == AppErrorCode.tlsError;
 
   Future<ProxyCredentials> _loadCredentials(
     AuthSession session, {
@@ -271,7 +370,7 @@ class TunnelController {
     }
     final result = await _engine.probe(
       targetHost: SingboxConfigBuilder.defaultProbeTarget,
-      timeoutMs: 8000,
+      timeoutMs: 5500,
       detailed: false,
     );
     if (gen != _opGen) return;
@@ -296,12 +395,12 @@ class TunnelController {
   }
 
   /// Manual re-check while connected. When [detailed] is true, runs the
-  /// full per-phase timing breakdown (DNS, TCP, proxy TLS, auth, target TLS,
-  /// HTTP, warm RTT). A failed probe tears the tunnel down and moves to the
-  /// error state instead of claiming a dead tunnel is up.
+  /// full per-phase timing breakdown. A single manual probe timeout or
+  /// transient failure NEVER disconnects an otherwise healthy tunnel; it
+  /// updates [probe] so the UI can report the check result cleanly.
   Future<ProbeResult?> probeNow({
     String targetHost = SingboxConfigBuilder.defaultProbeTarget,
-    int timeoutMs = 10000,
+    int timeoutMs = 8000,
     bool detailed = true,
   }) async {
     if (_state != TunnelState.connected) return null;
@@ -313,16 +412,9 @@ class TunnelController {
     );
     if (gen != _opGen || _state != TunnelState.connected) return null;
     _probe = result;
-    if (result.ok) {
-      _notify();
-      return result;
+    if (!result.ok) {
+      _logger?.warn('manual probe did not pass (${result.status.name}); keeping tunnel active');
     }
-    _logger?.warn('manual probe failed (${result.status.name}); stopping tunnel');
-    await _safeStop();
-    _activeHost = null;
-    _tunAddress = null;
-    _error = _probeToError(result);
-    _state = TunnelState.error;
     _notify();
     return result;
   }

@@ -1,0 +1,122 @@
+import '../core/domain/server_node.dart';
+import 'latency_service.dart';
+
+/// A ranked datacenter candidate ready for fast connection or bounded fallback.
+class AutopilotCandidate {
+  const AutopilotCandidate({
+    required this.primary,
+    required this.siblings,
+    this.latencyMs,
+  });
+
+  final ServerNode primary;
+  final List<ServerNode> siblings;
+  final int? latencyMs;
+}
+
+/// Builds a compact, diverse shortlist of unlocked datacenters to probe for
+/// Autopilot / Best Location (never relying solely on Windscribe's
+/// BestLocation API).
+///
+/// Shortlist order (deduped by `dcId`, capped at [maxCandidates]):
+/// 1. Previously measured fast reachable DCs (ascending RTT)
+/// 2. Last connected DC (if still unlocked)
+/// 3. Windscribe `BestLocation` API DC (if provided & unlocked)
+/// 4. Diverse healthy unlocked DCs across distinct countries
+List<List<ServerNode>> buildAutopilotShortlist({
+  required List<ServerNode> servers,
+  required Map<String, HostLatencyEntry> latencyByHost,
+  int? apiBestDcId,
+  int? lastConnectedDcId,
+  int maxCandidates = 6,
+}) {
+  final unlockedByDc = <int, List<ServerNode>>{};
+  for (final node in servers) {
+    if (node.locked) continue;
+    unlockedByDc.putIfAbsent(node.dcId, () => <ServerNode>[]).add(node);
+  }
+  if (unlockedByDc.isEmpty) return const <List<ServerNode>>[];
+
+  final pickedIds = <int>{};
+  final shortlist = <List<ServerNode>>[];
+
+  void addDc(int? dcId) {
+    if (dcId == null || shortlist.length >= maxCandidates || pickedIds.contains(dcId)) {
+      return;
+    }
+    final nodes = unlockedByDc[dcId];
+    if (nodes != null && nodes.isNotEmpty) {
+      pickedIds.add(dcId);
+      shortlist.add(orderSiblingsByLatency(nodes, latencyByHost));
+    }
+  }
+
+  // 1. Fresh measured reachable DCs ordered by ascending RTT.
+  final measured = <({int dcId, int rtt})>[];
+  for (final entry in unlockedByDc.entries) {
+    int? best;
+    for (final node in entry.value) {
+      final l = latencyByHost[node.hostname];
+      if (l != null && l.state == HostLatencyState.reachable && l.isFresh() && l.rttMs != null) {
+        if (best == null || l.rttMs! < best) best = l.rttMs!;
+      }
+    }
+    if (best != null) measured.add((dcId: entry.key, rtt: best));
+  }
+  measured.sort((a, b) => a.rtt.compareTo(b.rtt));
+  for (final item in measured.take(3)) {
+    addDc(item.dcId);
+  }
+
+  // 2. Last connected DC and 3. API BestLocation DC.
+  addDc(lastConnectedDcId);
+  addDc(apiBestDcId);
+
+  // 4. Fill remaining slots with healthy DCs from distinct countries first.
+  final seenCountries = shortlist.map((s) => s.first.countryCode).toSet();
+  final remaining = unlockedByDc.entries
+      .where((e) => !pickedIds.contains(e.key))
+      .toList()
+    ..sort((a, b) {
+      final maxHa = a.value.fold<int>(0, (m, n) => n.health > m ? n.health : m);
+      final maxHb = b.value.fold<int>(0, (m, n) => n.health > m ? n.health : m);
+      return maxHb.compareTo(maxHa);
+    });
+
+  for (final entry in remaining) {
+    if (shortlist.length >= maxCandidates) break;
+    final country = entry.value.first.countryCode;
+    if (!seenCountries.contains(country)) {
+      seenCountries.add(country);
+      addDc(entry.key);
+    }
+  }
+  for (final entry in remaining) {
+    if (shortlist.length >= maxCandidates) break;
+    addDc(entry.key);
+  }
+  return shortlist;
+}
+
+/// Converts measured latency entries into ordered [AutopilotCandidate]s,
+/// preferring genuinely reachable DCs sorted by ascending RTT.
+List<AutopilotCandidate> rankAutopilotCandidates({
+  required List<List<ServerNode>> shortlist,
+  required Map<String, HostLatencyEntry> latencyByHost,
+}) {
+  final reachable = <AutopilotCandidate>[];
+  final unknown = <AutopilotCandidate>[];
+  for (final group in shortlist) {
+    if (group.isEmpty) continue;
+    final ordered = orderSiblingsByLatency(group, latencyByHost);
+    final top = ordered.first;
+    final entry = latencyByHost[top.hostname];
+    if (entry != null && entry.state == HostLatencyState.reachable && entry.rttMs != null) {
+      reachable.add(AutopilotCandidate(primary: top, siblings: ordered, latencyMs: entry.rttMs));
+    } else if (entry == null || entry.state != HostLatencyState.unreachable) {
+      unknown.add(AutopilotCandidate(primary: top, siblings: ordered));
+    }
+  }
+  reachable.sort((a, b) => (a.latencyMs ?? 999999).compareTo(b.latencyMs ?? 999999));
+  return <AutopilotCandidate>[...reachable, ...unknown];
+}

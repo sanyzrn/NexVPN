@@ -97,7 +97,7 @@ class SingboxConfigBuilder {
         'tag': proxyTag,
         'outbounds': memberTags,
         'url': 'https://cp.cloudflare.com/generate_204',
-        'interval': '1m',
+        'interval': '2m',
         'tolerance': 150,
         'interrupt_exist_connections': true,
       });
@@ -211,7 +211,7 @@ class SingboxConfigBuilder {
         'server_port': proxyPort,
         'username': username,
         'password': password,
-        'connect_timeout': '8s',
+        'connect_timeout': '4s',
         'domain_resolver': 'bootstrap-dns',
         'tls': <String, dynamic>{
           'enabled': true,

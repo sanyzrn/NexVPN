@@ -9,6 +9,7 @@ import '../core/domain/vpn_provider.dart';
 import '../core/logging/redacted_logger.dart';
 import '../core/storage/secure_credential_store.dart';
 import '../engine/android_tunnel_engine.dart';
+import '../engine/latency_service.dart';
 import '../engine/windows_tunnel_engine.dart';
 import '../providers/windscribe/windscribe_api_client.dart';
 import '../providers/windscribe/windscribe_provider.dart';
@@ -54,11 +55,15 @@ final tunnelEngineProvider = Provider<TunnelEngine>((ref) {
   return engine;
 });
 
+final latencyProberProvider = Provider<HostLatencyProber>(
+  (ref) => PlatformHostLatencyProber(logger: ref.watch(loggerProvider)),
+);
+
 final appVersionProvider = FutureProvider<String>((ref) async {
   try {
     final info = await PackageInfo.fromPlatform();
     return info.version;
   } catch (_) {
-    return '0.1.0';
+    return '0.2.0';
   }
 });

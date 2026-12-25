@@ -26,7 +26,7 @@ void main() {
     expect(proxy['server_port'], 443);
     expect(proxy['username'], 'decoded-user');
     expect(proxy['password'], 'decoded-pass');
-    expect(proxy['connect_timeout'], '8s');
+    expect(proxy['connect_timeout'], '4s');
     expect(proxy['domain_resolver'], 'bootstrap-dns');
     final tls = proxy['tls'] as Map<String, dynamic>;
     expect(tls['enabled'], isTrue);

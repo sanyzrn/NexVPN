@@ -32,9 +32,9 @@ class WindscribeApiClient {
     dio.options.followRedirects = false;
     dio.options.maxRedirects = 0;
     dio.options.validateStatus = (status) => status != null && status < 600;
-    dio.options.connectTimeout = const Duration(seconds: 10);
-    dio.options.receiveTimeout = const Duration(seconds: 15);
-    dio.options.sendTimeout = const Duration(seconds: 10);
+    dio.options.connectTimeout = const Duration(seconds: 5);
+    dio.options.receiveTimeout = const Duration(seconds: 8);
+    dio.options.sendTimeout = const Duration(seconds: 5);
     dio.options.responseType = ResponseType.json;
     dio.options.headers.addAll(<String, String>{
       'Content-Type': 'application/json',
@@ -119,7 +119,8 @@ class WindscribeApiClient {
         'Content-Type': 'application/json',
         if (bearer != null && bearer.isNotEmpty) 'Authorization': 'Bearer $bearer',
       };
-      logger?.info('$method ${uri.host}${uri.path}');
+      final firstSegment = uri.pathSegments.isEmpty ? '' : '/${uri.pathSegments.first}';
+      logger?.info('$method ${uri.host}$firstSegment');
       try {
         final response = await _dio.request<dynamic>(
           uri.toString(),

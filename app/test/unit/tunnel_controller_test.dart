@@ -156,8 +156,8 @@ void main() {
     expect(engine.startedConfigs.last, contains('b.example.com'));
   });
 
-  test('manual probe failure tears the tunnel down and reports error', () async {
-    final engine = FakeTunnelEngine(probeResults: const [okProbe, failedProbe]);
+  test('manual probe timeout keeps a healthy connected tunnel active', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe, timeoutProbe]);
     final controller = build(engine);
     await controller.connect(session: testSession, node: makeNode());
     expect(controller.state, TunnelState.connected);
@@ -165,9 +165,28 @@ void main() {
     final result = await controller.probeNow();
 
     expect(result?.ok, isFalse);
-    expect(controller.state, TunnelState.error);
-    expect(controller.error?.code, AppErrorCode.probeFailed);
-    expect(engine.stops, greaterThanOrEqualTo(1));
+    expect(result?.status, ProbeStatus.timeout);
+    expect(controller.state, TunnelState.connected);
+    expect(controller.error, isNull);
+    expect(engine.stops, 0);
+  });
+
+  test('bounded fallback tries the next candidate DC when primary times out', () async {
+    final engine = FakeTunnelEngine(probeResults: const [timeoutProbe, okProbe]);
+    final controller = build(engine);
+    final primary = makeNode(dcId: 1, host: 'ro.example.com');
+    final backup = makeNode(dcId: 2, host: 'us.example.com');
+    await controller.connect(
+      session: testSession,
+      node: primary,
+      siblings: <ServerNode>[primary],
+      fallbackCandidates: <({ServerNode node, List<ServerNode> siblings})>[
+        (node: backup, siblings: <ServerNode>[backup]),
+      ],
+    );
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'us.example.com');
+    expect(engine.startedConfigs.length, 2);
   });
 
   test('reset returns to a clean disconnected state', () async {
