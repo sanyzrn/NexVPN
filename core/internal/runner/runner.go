@@ -312,11 +312,11 @@ func (r *Runner) ProbeProxy(parent context.Context, targetHost string, timeout t
 	var result ProbeResult
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
-			if deadline, ok := parent.Deadline(); ok && time.Until(deadline) < 1500*time.Millisecond {
+			if deadline, ok := parent.Deadline(); ok && time.Until(deadline) < 1800*time.Millisecond {
 				break
 			}
 			select {
-			case <-time.After(250 * time.Millisecond):
+			case <-time.After(150 * time.Millisecond):
 			case <-parent.Done():
 				return result
 			}

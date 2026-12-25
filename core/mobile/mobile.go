@@ -41,6 +41,28 @@ func marshalResult(res runner.ProbeResult) string {
 	return string(encoded)
 }
 
+// ProbeHostsJSON runs bounded-concurrency direct HTTPS CONNECT latency probes
+// without starting a VPN tunnel or modifying routes. Input JSON matches
+// runner.HostLatencyRequest; output is a JSON array of runner.HostLatencyResult.
+func ProbeHostsJSON(reqJSON string) string {
+	var req runner.HostLatencyRequest
+	if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
+		return "[]"
+	}
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 3500 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout*4+5*time.Second)
+	defer cancel()
+	results := runner.ProbeHostsBatch(ctx, req, nil)
+	encoded, err := json.Marshal(results)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
+}
+
 // ProbeProxyJSON is ProbeProxy returned as JSON with snake_case keys that
 // match the Dart ProbeResult.fromJson contract.
 func ProbeProxyJSON(probeConfig string, targetHost string, timeoutMs int32) string {

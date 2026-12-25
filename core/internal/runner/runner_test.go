@@ -375,7 +375,8 @@ func TestResolveProxyHostsPreservesTLSServerNameAndUsesCache(t *testing.T) {
 		t.Fatalf("expected domain_resolver removed for literal IP: %s", updated)
 	}
 
-	// Simulate DNS lookup succeeding with both fake-IP and real IPv4 -> prefers real.
+	// After clearing cache, DNS returning both fake-IP and real IPv4 prefers real.
+	ClearProxyIPCache()
 	lookupIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("198.18.0.99"), netip.MustParseAddr("192.0.2.55")}, nil
 	}
