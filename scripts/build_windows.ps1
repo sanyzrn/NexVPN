@@ -32,7 +32,9 @@ if ($Installer) {
     if (-not $Iscc) {
         $candidates = @(
             "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\InnoSetup6\ISCC.exe"
         )
         $Iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     } else {
