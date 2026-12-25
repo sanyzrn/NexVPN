@@ -174,5 +174,56 @@
   "latencyUnreachable": "Unreach.",
   "probeKeptActive": "Check timed out — tunnel stayed active.",
   "sessionOfflineNote": "Using saved session — API unreachable right now.",
-  "serversStaleNote": "Showing saved server list — refresh failed."
+  "serversStaleNote": "Showing saved server list — refresh failed.",
+  "updateTitle": "Software update",
+  "updateCheck": "Check for updates",
+  "updateUnavailable": "Verified updates are not configured for this build.",
+  "updateCurrent": "Up to date",
+  "updateAvailable": "Version {version} is available",
+  "@updateAvailable": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updateSize": "Download size: {size} MB",
+  "@updateSize": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "updateChanges": "Release notes",
+  "updateDownload": "Download update",
+  "updateInstall": "Install update",
+  "updateCancel": "Cancel",
+  "updateChecking": "Checking signed release metadata…",
+  "updatePreparing": "Preparing verified installer…",
+  "updateProgress": "Downloading… {percent}%",
+  "@updateProgress": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "updateInstallTitle": "Install version {version}?",
+  "@updateInstallTitle": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updateInstallConfirm": "The app may close during installation. Continue to the system installer, which will ask for your approval. Your VPN must remain disconnected.",
+  "updateNetworkFailed": "Could not reach GitHub Releases. Try again later.",
+  "updateVerificationFailed": "Release verification failed. No update can be installed.",
+  "updateDownloadFailed": "The download was incomplete or its hash did not match. Download again.",
+  "updateCancelled": "Update cancelled.",
+  "updateInstallFailed": "The system installer could not be opened or rejected the file.",
+  "updateDisconnectFirst": "Disconnect the VPN before installing an update.",
+  "updateInstallPermission": "Allow installs from NexVPN in Android Settings, then return and tap Install update again.",
+  "updateInstallerOpened": "System installer opened. Complete installation there."
 }

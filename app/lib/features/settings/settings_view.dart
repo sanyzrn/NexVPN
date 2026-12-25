@@ -12,6 +12,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
 import '../../widgets/window_chrome.dart';
 import '../auth/account_panel.dart';
+import 'update_panel.dart';
 
 class SettingsView extends ConsumerStatefulWidget {
   const SettingsView({super.key, this.expandAccountSignal = 0});
@@ -38,7 +39,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       ThemeMode.dark => l.themeDark,
       ThemeMode.system => l.themeSystem,
     };
-    final versionText = versionAsync.asData?.value ?? '0.2.0';
+    final versionText = versionAsync.asData?.value ?? '0.2.1';
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
@@ -189,6 +190,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               Text(l.licenseLabel, style: TextStyle(fontSize: 11.5, color: c.textSecondary)),
               const SizedBox(height: 4),
               Text(l.unofficialNote, style: TextStyle(fontSize: 11, color: c.textMuted)),
+              const UpdatePanel(),
               if (Platform.isWindows) ...[
                 const SizedBox(height: 8),
                 Row(

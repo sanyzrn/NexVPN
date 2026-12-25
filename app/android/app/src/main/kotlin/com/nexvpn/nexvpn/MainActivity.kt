@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val probeHostsExecutor = Executors.newSingleThreadExecutor()
+    private val updateInstaller = UpdateInstaller(this)
     private var pendingConfig: String? = null
     private var pendingStartResult: MethodChannel.Result? = null
 
@@ -30,6 +31,21 @@ class MainActivity : FlutterActivity() {
                     TunnelBridge.setEventSink(null)
                 }
             })
+
+        MethodChannel(messenger, "com.nexvpn/update")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "install") {
+                    updateInstaller.install(
+                        call.argument<String>("path"),
+                        call.argument<String>("sha256"),
+                        call.argument<String>("version"),
+                        call.argument<Int>("build"),
+                        result,
+                    )
+                } else {
+                    result.notImplemented()
+                }
+            }
 
         MethodChannel(messenger, "com.nexvpn/tunnel")
             .setMethodCallHandler { call, result ->
@@ -161,6 +177,7 @@ class MainActivity : FlutterActivity() {
         TunnelBridge.cancelPendingStart()
         executor.shutdown()
         probeHostsExecutor.shutdown()
+        updateInstaller.close()
         super.onDestroy()
     }
 

@@ -491,4 +491,90 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get serversStaleNote =>
       'نمایش فهرست ذخیره‌شده سرورها — تازه‌سازی ناموفق بود.';
+
+  @override
+  String get updateTitle => 'به‌روزرسانی نرم‌افزار';
+
+  @override
+  String get updateCheck => 'بررسی به‌روزرسانی';
+
+  @override
+  String get updateUnavailable =>
+      'به‌روزرسانی تأییدشده برای این نسخه تنظیم نشده است.';
+
+  @override
+  String get updateCurrent => 'به‌روز';
+
+  @override
+  String updateAvailable(String version) {
+    return 'نسخهٔ $version موجود است';
+  }
+
+  @override
+  String updateSize(String size) {
+    return 'حجم دانلود: $size مگابایت';
+  }
+
+  @override
+  String get updateChanges => 'تغییرات نسخه';
+
+  @override
+  String get updateDownload => 'دانلود به‌روزرسانی';
+
+  @override
+  String get updateInstall => 'نصب به‌روزرسانی';
+
+  @override
+  String get updateCancel => 'لغو';
+
+  @override
+  String get updateChecking => 'در حال بررسی اطلاعات امضاشدهٔ انتشار…';
+
+  @override
+  String get updatePreparing => 'در حال آماده‌سازی نصب‌کنندهٔ تأییدشده…';
+
+  @override
+  String updateProgress(int percent) {
+    return 'در حال دانلود… $percent٪';
+  }
+
+  @override
+  String updateInstallTitle(String version) {
+    return 'نسخهٔ $version نصب شود؟';
+  }
+
+  @override
+  String get updateInstallConfirm =>
+      'ممکن است برنامه هنگام نصب بسته شود. نصب‌کنندهٔ سیستم برای ادامه تأیید شما را می‌خواهد. وی‌پی‌ان باید قطع بماند.';
+
+  @override
+  String get updateNetworkFailed =>
+      'ارتباط با انتشارهای گیت‌هاب برقرار نشد. بعداً تلاش کنید.';
+
+  @override
+  String get updateVerificationFailed =>
+      'اعتبارسنجی انتشار ناموفق بود. هیچ به‌روزرسانی نصب نمی‌شود.';
+
+  @override
+  String get updateDownloadFailed =>
+      'دانلود ناقص بود یا هش فایل مطابقت نداشت. دوباره دانلود کنید.';
+
+  @override
+  String get updateCancelled => 'به‌روزرسانی لغو شد.';
+
+  @override
+  String get updateInstallFailed =>
+      'نصب‌کنندهٔ سیستم باز نشد یا فایل را رد کرد.';
+
+  @override
+  String get updateDisconnectFirst =>
+      'قبل از نصب به‌روزرسانی وی‌پی‌ان را قطع کنید.';
+
+  @override
+  String get updateInstallPermission =>
+      'اجازهٔ نصب از نکس وی‌پی‌ان را در تنظیمات اندروید فعال کنید، سپس بازگردید و دوباره نصب را بزنید.';
+
+  @override
+  String get updateInstallerOpened =>
+      'نصب‌کنندهٔ سیستم باز شد. نصب را در همان‌جا کامل کنید.';
 }

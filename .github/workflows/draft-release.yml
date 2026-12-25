@@ -1,0 +1,230 @@
+name: Prepare signed NexVPN draft release
+
+# Explicit owner action only. Nothing is published by this workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      include_prereleases:
+        description: "Allow this test build to check published beta releases"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexvpn-draft-release
+  cancel-in-progress: false
+
+jobs:
+  identity:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.info.outputs.version }}
+      build: ${{ steps.info.outputs.build }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Validate manifest generator
+        run: python -m unittest discover -s scripts -p test_create_update_manifest.py
+      - name: Validate version and public verification identity
+        id: info
+        env:
+          NEXVPN_UPDATE_PUBLIC_KEY: ${{ vars.NEXVPN_UPDATE_PUBLIC_KEY }}
+          NEXVPN_ANDROID_CERT_SHA256: ${{ vars.NEXVPN_ANDROID_CERT_SHA256 }}
+        run: |
+          python - <<'PY'
+          import base64, os, re
+          from pathlib import Path
+          m = re.search(r"^version: (\d+\.\d+\.\d+)\+(\d+)\s*$", Path("app/pubspec.yaml").read_text(), re.M)
+          assert m, "Version must include build number"
+          key = base64.b64decode(os.environ["NEXVPN_UPDATE_PUBLIC_KEY"], validate=True)
+          assert len(key) == 32, "Missing Ed25519 verification key"
+          assert re.fullmatch(r"[0-9a-f]{64}", os.environ["NEXVPN_ANDROID_CERT_SHA256"]), "Missing Android certificate fingerprint"
+          assert f'#define MyAppVersion "{m[1]}"' in Path("installer/windows/installer.iss").read_text()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"version={m[1]}\nbuild={m[2]}", file=out)
+          PY
+
+  windows:
+    needs: identity
+    runs-on: windows-latest
+    env:
+      NEXVPN_UPDATE_PUBLIC_KEY: ${{ vars.NEXVPN_UPDATE_PUBLIC_KEY }}
+      NEXVPN_UPDATE_CHANNEL: ${{ inputs.include_prereleases && 'beta' || 'stable' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: "3.47.9"
+          channel: stable
+          cache: true
+      - name: Build and package Windows
+        shell: pwsh
+        run: ./scripts/build_windows.ps1 -Installer
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-windows
+          path: dist/NexVPN-Setup-${{ needs.identity.outputs.version }}.exe
+          if-no-files-found: error
+
+  android:
+    needs: identity
+    runs-on: ubuntu-latest
+    env:
+      NEXVPN_UPDATE_PUBLIC_KEY: ${{ vars.NEXVPN_UPDATE_PUBLIC_KEY }}
+      NEXVPN_UPDATE_CHANNEL: ${{ inputs.include_prereleases && 'beta' || 'stable' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358"
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: "3.47.9"
+          channel: stable
+          cache: true
+      - name: Test and build Android (development-signed, not for distribution)
+        run: |
+          bash ./scripts/build_android.sh
+          cd app
+          flutter test --no-pub
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-android-input
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+  sign:
+    needs: [identity, windows, android]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: android-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-windows
+          path: release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-android-input
+          path: android-input
+      - name: Locate Android signing tools
+        run: |
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+      - name: Re-sign Android and create authenticated update manifest
+        env:
+          VERSION: ${{ needs.identity.outputs.version }}
+          BUILD: ${{ needs.identity.outputs.build }}
+          NEXVPN_SIGNING_PASSWORD: ${{ secrets.NEXVPN_SIGNING_PASSWORD }}
+          NEXVPN_ANDROID_KEYSTORE_B64: ${{ secrets.NEXVPN_ANDROID_KEYSTORE_B64 }}
+          NEXVPN_UPDATE_PRIVATE_KEY_B64: ${{ secrets.NEXVPN_UPDATE_PRIVATE_KEY_B64 }}
+          NEXVPN_ANDROID_CERT_SHA256: ${{ vars.NEXVPN_ANDROID_CERT_SHA256 }}
+          NEXVPN_UPDATE_PUBLIC_KEY: ${{ vars.NEXVPN_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${NEXVPN_SIGNING_PASSWORD:?Signing secrets not configured}"
+          : "${NEXVPN_ANDROID_KEYSTORE_B64:?Android keystore not configured}"
+          : "${NEXVPN_UPDATE_PRIVATE_KEY_B64:?Update signing key not configured}"
+          private_dir="$(mktemp -d "$RUNNER_TEMP/nexvpn-signing.XXXXXX")"
+          trap 'rm -rf "$private_dir"' EXIT
+          printf '%s' "$NEXVPN_ANDROID_KEYSTORE_B64" | base64 --decode > "$private_dir/android.p12"
+          printf '%s' "$NEXVPN_UPDATE_PRIVATE_KEY_B64" | base64 --decode > "$private_dir/update.pem"
+          unset NEXVPN_ANDROID_KEYSTORE_B64 NEXVPN_UPDATE_PRIVATE_KEY_B64
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk="release-assets/NexVPN-$VERSION-android.apk"
+          "$tools/apksigner" sign --ks "$private_dir/android.p12" --ks-type PKCS12 \
+            --ks-key-alias nexvpn --v4-signing-enabled false --ks-pass env:NEXVPN_SIGNING_PASSWORD \
+            --key-pass env:NEXVPN_SIGNING_PASSWORD --out "$apk" android-input/app-release.apk
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$private_dir/apk-verify.txt"
+          python - "$private_dir/apk-verify.txt" <<'PY'
+          import os, re, sys
+          verified = open(sys.argv[1]).read()
+          certs = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", verified)
+          assert len(certs) == 1 and certs[0].lower() == os.environ["NEXVPN_ANDROID_CERT_SHA256"], "Unexpected APK signing certificate"
+          PY
+          "$tools/aapt" dump badging "$apk" > "$private_dir/apk-info.txt"
+          grep -F "name='com.nexvpn.nexvpn'" "$private_dir/apk-info.txt"
+          grep -F "versionCode='$BUILD'" "$private_dir/apk-info.txt"
+          grep -F "versionName='$VERSION'" "$private_dir/apk-info.txt"
+
+          openssl pkey -in "$private_dir/update.pem" -passin env:NEXVPN_SIGNING_PASSWORD \
+            -pubout -outform DER -out "$private_dir/update-public.der"
+          python - "$private_dir/update-public.der" <<'PY'
+          import base64, os, sys
+          der = open(sys.argv[1], "rb").read()
+          assert der[:12].hex() == "302a300506032b6570032100" and len(der) == 44
+          assert der[12:] == base64.b64decode(os.environ["NEXVPN_UPDATE_PUBLIC_KEY"], validate=True), "Update key does not match app verification key"
+          PY
+          python scripts/create_update_manifest.py "$VERSION" "$BUILD" release-assets
+          openssl pkeyutl -sign -rawin -inkey "$private_dir/update.pem" \
+            -passin env:NEXVPN_SIGNING_PASSWORD -in release-assets/nexvpn-update.json \
+            -out release-assets/nexvpn-update.json.sig
+          openssl pkey -pubin -inform DER -in "$private_dir/update-public.der" -out "$private_dir/public.pem"
+          openssl pkeyutl -verify -rawin -pubin -inkey "$private_dir/public.pem" \
+            -in release-assets/nexvpn-update.json -sigfile release-assets/nexvpn-update.json.sig
+          test "$(wc -c < release-assets/nexvpn-update.json.sig)" = 64
+      - name: Upload verified signed release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NexVPN-signed-release
+          path: release-assets/
+          if-no-files-found: error
+
+  draft:
+    needs: [identity, sign]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: NexVPN-signed-release
+          path: release-assets
+      - name: Create draft GitHub release (no publication)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.identity.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists. Refusing to overwrite an existing version."
+            exit 1
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --prerelease --title "NexVPN $VERSION (test)" \
+            --notes-file "docs/releases/$VERSION.md" \
+            release-assets/NexVPN-Setup-"$VERSION".exe \
+            release-assets/NexVPN-"$VERSION"-android.apk \
+            release-assets/nexvpn-update.json release-assets/nexvpn-update.json.sig
