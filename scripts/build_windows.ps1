@@ -17,7 +17,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "flutter analyze failed" }
     flutter test
     if ($LASTEXITCODE -ne 0) { throw "flutter test failed" }
-    flutter build windows --release
+    $BuildArgs = @("build", "windows", "--release")
+    if ($env:NEXVPN_UPDATE_PUBLIC_KEY) {
+        $BuildArgs += "--dart-define=NEXVPN_UPDATE_PUBLIC_KEY=$env:NEXVPN_UPDATE_PUBLIC_KEY"
+    }
+    if ($env:NEXVPN_UPDATE_CHANNEL) {
+        $BuildArgs += "--dart-define=NEXVPN_UPDATE_CHANNEL=$env:NEXVPN_UPDATE_CHANNEL"
+    }
+    flutter @BuildArgs
     if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed" }
 } finally {
     Pop-Location

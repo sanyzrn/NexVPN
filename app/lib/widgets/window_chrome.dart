@@ -9,74 +9,26 @@ import '../core/domain/connection_state.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../theme/app_theme.dart';
 
-/// Geometric "N"-node brand mark from NexVPN-Minimal-Compact.html.
+/// Shared NexVPN ribbon mark. Use the same artwork on every platform.
 class NexBrandMark extends StatelessWidget {
   const NexBrandMark({
     super.key,
     this.size = 24,
-    this.state = TunnelState.disconnected,
   });
 
   final double size;
-  final TunnelState state;
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
-    final connected = state == TunnelState.connected;
-    final busy = state == TunnelState.connecting || state == TunnelState.switching;
-    final bg = connected ? c.accentDim : (busy ? c.warnDim : c.surfaceMuted);
-    final border = connected ? c.accentGlow : (busy ? c.warn.withValues(alpha: 0.45) : c.border);
-    final stroke = connected ? c.accent : (busy ? c.warn : c.text);
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 260),
+    return Image.asset(
+      'assets/icons/nexvpn_mark.png',
       width: size,
       height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(size * 0.29),
-        border: Border.all(color: border),
-      ),
-      child: CustomPaint(
-        size: Size.square(size * 0.58),
-        painter: _BrandMarkPainter(stroke),
-      ),
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.medium,
+      excludeFromSemantics: true,
     );
   }
-}
-
-class _BrandMarkPainter extends CustomPainter {
-  const _BrandMarkPainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final sx = size.width / 24.0;
-    final sy = size.height / 24.0;
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.4 * sx
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    final path = Path()
-      ..moveTo(5 * sx, 19 * sy)
-      ..lineTo(5 * sx, 5 * sy)
-      ..lineTo(19 * sx, 19 * sy)
-      ..lineTo(19 * sx, 5 * sy);
-    canvas.drawPath(path, paint);
-
-    final fill = Paint()..color = color;
-    canvas.drawCircle(Offset(5 * sx, 5 * sy), 1.9 * sx, fill);
-    canvas.drawCircle(Offset(19 * sx, 19 * sy), 1.9 * sx, fill);
-  }
-
-  @override
-  bool shouldRepaint(covariant _BrandMarkPainter oldDelegate) =>
-      oldDelegate.color != color;
 }
 
 /// Unified edge-to-edge header / custom Windows titlebar.
@@ -168,7 +120,7 @@ class _WindowChromeBarState extends State<WindowChromeBar> with WindowListener {
       ),
       child: Row(
         children: [
-          NexBrandMark(size: 22, state: widget.state),
+          const NexBrandMark(size: 24),
           const SizedBox(width: 7),
           Text(
             l.appTitle,

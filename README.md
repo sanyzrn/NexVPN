@@ -1,5 +1,7 @@
 # NexVPN
 
+<img src="app/assets/icons/nexvpn_mark.png" width="112" alt="NexVPN ribbon logo">
+
 Independent VPN client for Windows and Android (Flutter UI + trimmed
 `SagerNet/sing-box` Go core). Version 1 implements only the **Windscribe
 HTTPS Proxy** mode (the HTTPS `CONNECT` proxy used by the official
@@ -7,6 +9,18 @@ Windscribe browser extension).
 
 > Unofficial project. Not affiliated with Windscribe or SagerNet.
 > Licensed under GPL-3.0-or-later. See `THIRD_PARTY_NOTICES.md`.
+
+## Visual identity
+
+The ribbon artwork is shared across the in-app header, Windows application/installer
+and tray, Android legacy/adaptive/themed launcher icons, Android splash and the
+monochrome VPN notification icon. Brand colours sampled from the artwork are
+gold `#FDC525`, amber `#FBB723`, orange `#F69021`, vermilion `#E94622`,
+red `#CA1520` and deep red `#9A1221`. Light-mode controls use a darker
+orange for contrast; green is reserved for positive connection/health indicators.
+The checked-in raster and ICO assets can be regenerated from
+`app/assets/icons/nexvpn_mark.svg` with `python scripts/generate_brand_assets.py`
+(Inkscape and Pillow required). The HTML reference carries the same brand.
 
 ## Layout
 
@@ -167,3 +181,37 @@ device (Android), so they are **not yet verified**:
 `.github/workflows/build.yml` has a Windows job (core + Flutter + release
 artifact) and an Android job (AARs + APK). The Android job is untested and
 should be treated as unverified until run.
+
+## Signed test releases and in-app updates
+
+Ordinary CI builds remain development artifacts. Do not distribute those APKs as
+updates: their debug certificate is not the stable NexVPN release certificate.
+The first stable-signed install may require uninstalling the old debug APK.
+
+One-time setup, on the repository owner's Windows computer (JDK keytool, OpenSSL,
+and authenticated GitHub CLI required):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_release_signing.ps1
+```
+
+Use a strong dedicated password and retain it separately in a password manager.
+The encrypted Android PKCS12 and encrypted Ed25519 update key are stored outside
+the clone under `%LOCALAPPDATA%\NexVPN\Signing`; retain an offline copy of both.
+Never commit or send these private keys or passwords. The setup script refuses to
+replace an existing identity, uploads encrypted material to the `android-signing`
+protected environment using stdin, and records only public verification values as
+repository variables. The environment allows only `main` and requires owner review.
+
+Run **Prepare signed NexVPN draft release** manually on main after review.
+The workflow builds and tests both platforms without private keys, then the owner
+approves signing. It verifies the Android certificate fingerprint and package/version,
+creates an Ed25519-signed update manifest containing both asset sizes and SHA-256
+digests, and creates a GitHub draft release. It never publishes it. Draft releases
+are not accessible through the normal updater; manually publish only after testing
+and review. A published prerelease in a public repository is publicly visible.
+
+The Windows installer is not Authenticode-signed: the in-app updater authenticates
+its bytes using the pinned update verification key and signed manifest. For a
+first manually downloaded installer, verify the source and signature manifest
+before running it. Do not disable SmartScreen or certificate checks.

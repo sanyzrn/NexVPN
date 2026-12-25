@@ -2,7 +2,7 @@
 ; Build the app first with scripts\build_windows.ps1, then compile this file
 ; (scripts\build_windows.ps1 -Installer does both).
 #define MyAppName "NexVPN"
-#define MyAppVersion "0.2.0"
+#define MyAppVersion "0.2.1"
 #define MyAppPublisher "NexVPN contributors"
 #define MyAppExeName "nexvpn.exe"
 #define MyCoreExeName "singbox-core.exe"
@@ -27,6 +27,8 @@ PrivilegesRequired=admin
 CloseApplications=yes
 RestartApplications=no
 WizardStyle=modern
+SetupIconFile=..\..\app\windows\runner\resources\app_icon.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

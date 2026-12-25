@@ -496,4 +496,90 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get serversStaleNote => 'Showing saved server list — refresh failed.';
+
+  @override
+  String get updateTitle => 'Software update';
+
+  @override
+  String get updateCheck => 'Check for updates';
+
+  @override
+  String get updateUnavailable =>
+      'Verified updates are not configured for this build.';
+
+  @override
+  String get updateCurrent => 'Up to date';
+
+  @override
+  String updateAvailable(String version) {
+    return 'Version $version is available';
+  }
+
+  @override
+  String updateSize(String size) {
+    return 'Download size: $size MB';
+  }
+
+  @override
+  String get updateChanges => 'Release notes';
+
+  @override
+  String get updateDownload => 'Download update';
+
+  @override
+  String get updateInstall => 'Install update';
+
+  @override
+  String get updateCancel => 'Cancel';
+
+  @override
+  String get updateChecking => 'Checking signed release metadata…';
+
+  @override
+  String get updatePreparing => 'Preparing verified installer…';
+
+  @override
+  String updateProgress(int percent) {
+    return 'Downloading… $percent%';
+  }
+
+  @override
+  String updateInstallTitle(String version) {
+    return 'Install version $version?';
+  }
+
+  @override
+  String get updateInstallConfirm =>
+      'The app may close during installation. Continue to the system installer, which will ask for your approval. Your VPN must remain disconnected.';
+
+  @override
+  String get updateNetworkFailed =>
+      'Could not reach GitHub Releases. Try again later.';
+
+  @override
+  String get updateVerificationFailed =>
+      'Release verification failed. No update can be installed.';
+
+  @override
+  String get updateDownloadFailed =>
+      'The download was incomplete or its hash did not match. Download again.';
+
+  @override
+  String get updateCancelled => 'Update cancelled.';
+
+  @override
+  String get updateInstallFailed =>
+      'The system installer could not be opened or rejected the file.';
+
+  @override
+  String get updateDisconnectFirst =>
+      'Disconnect the VPN before installing an update.';
+
+  @override
+  String get updateInstallPermission =>
+      'Allow installs from NexVPN in Android Settings, then return and tap Install update again.';
+
+  @override
+  String get updateInstallerOpened =>
+      'System installer opened. Complete installation there.';
 }

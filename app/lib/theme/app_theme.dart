@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// Compact "Obsidian Signal & Jade Pulse" palette adapted from
-/// NexVPN-Minimal-Compact.html.
+/// Warm ember palette drawn from the NexVPN ribbon mark.
+/// Green remains a semantic success colour rather than the brand accent.
 @immutable
 class AppColors extends ThemeExtension<AppColors> {
   const AppColors({
@@ -20,6 +20,8 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.accentDim,
     required this.accentGlow,
     required this.accentInk,
+    required this.success,
+    required this.successDim,
     required this.warn,
     required this.warnDim,
     required this.danger,
@@ -51,6 +53,8 @@ class AppColors extends ThemeExtension<AppColors> {
   final Color accentDim;
   final Color accentGlow;
   final Color accentInk;
+  final Color success;
+  final Color successDim;
   final Color warn;
   final Color warnDim;
   final Color danger;
@@ -78,22 +82,24 @@ class AppColors extends ThemeExtension<AppColors> {
     text: Color(0xFFF3F5F7),
     textSecondary: Color(0xFFA6B0BC),
     textMuted: Color(0xFF7B8594),
-    accent: Color(0xFF2EE59D),
-    accentDim: Color(0x222EE59D),
-    accentGlow: Color(0x472EE59D),
-    accentInk: Color(0xFF071911),
+    accent: Color(0xFFF69021),
+    accentDim: Color(0x22F69021),
+    accentGlow: Color(0x47F69021),
+    accentInk: Color(0xFF231308),
+    success: Color(0xFF2EE59D),
+    successDim: Color(0x222EE59D),
     warn: Color(0xFFF4B852),
     warnDim: Color(0x24F4B852),
-    danger: Color(0xFFF06482),
-    dangerDim: Color(0x24F06482),
+    danger: Color(0xFFFF6970),
+    dangerDim: Color(0x24FF6970),
     info: Color(0xFF62C2F5),
     infoDim: Color(0x2462C2F5),
-    btnPrimaryBg: Color(0xFFF3F5F7),
-    btnPrimaryText: Color(0xFF0D0F12),
+    btnPrimaryBg: Color(0xFFF69021),
+    btnPrimaryText: Color(0xFF231308),
     orbIdleA: Color(0xFF232830),
     orbIdleB: Color(0xFF13161A),
-    orbConnA: Color(0xFF4FF4B2),
-    orbConnB: Color(0xFF18B879),
+    orbConnA: Color(0xFFFDC525),
+    orbConnB: Color(0xFFF69021),
     orbWarnA: Color(0xFFF8CA74),
     orbWarnB: Color(0xFFD98F1E),
   );
@@ -110,22 +116,24 @@ class AppColors extends ThemeExtension<AppColors> {
     text: Color(0xFF111317),
     textSecondary: Color(0xFF4D5665),
     textMuted: Color(0xFF697382),
-    accent: Color(0xFF0E9F6E),
-    accentDim: Color(0x1C0E9F6E),
-    accentGlow: Color(0x3D0E9F6E),
+    accent: Color(0xFFB83913),
+    accentDim: Color(0x1CE94622),
+    accentGlow: Color(0x3DE94622),
     accentInk: Color(0xFFFFFFFF),
+    success: Color(0xFF08764F),
+    successDim: Color(0x1C08764F),
     warn: Color(0xFFB56E08),
     warnDim: Color(0x1FC67A0A),
-    danger: Color(0xFFD13557),
-    dangerDim: Color(0x1CD63D5E),
+    danger: Color(0xFFB91423),
+    dangerDim: Color(0x1CCA1520),
     info: Color(0xFF1874B8),
     infoDim: Color(0x1C1D7EC4),
-    btnPrimaryBg: Color(0xFF111317),
+    btnPrimaryBg: Color(0xFFB83913),
     btnPrimaryText: Color(0xFFFFFFFF),
     orbIdleA: Color(0xFFFFFFFF),
     orbIdleB: Color(0xFFE9ECF1),
-    orbConnA: Color(0xFF25C98D),
-    orbConnB: Color(0xFF0B8B5E),
+    orbConnA: Color(0xFFFDC525),
+    orbConnB: Color(0xFFF69021),
     orbWarnA: Color(0xFFF4B852),
     orbWarnB: Color(0xFFC67A0A),
   );
@@ -153,6 +161,8 @@ class AppColors extends ThemeExtension<AppColors> {
       accentDim: l(accentDim, other.accentDim),
       accentGlow: l(accentGlow, other.accentGlow),
       accentInk: l(accentInk, other.accentInk),
+      success: l(success, other.success),
+      successDim: l(successDim, other.successDim),
       warn: l(warn, other.warn),
       warnDim: l(warnDim, other.warnDim),
       danger: l(danger, other.danger),

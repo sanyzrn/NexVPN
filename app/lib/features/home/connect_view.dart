@@ -246,7 +246,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                         : l.probeFailedLabel),
                 valueColor: probe == null
                     ? c.textSecondary
-                    : (probe.ok ? c.accent : (state == TunnelState.connected ? c.warn : c.danger)),
+                    : (probe.ok ? c.success : (state == TunnelState.connected ? c.warn : c.danger)),
               ),
               if (probe != null && !probe.ok && state == TunnelState.connected) ...[
                 const SizedBox(height: 3),
@@ -475,7 +475,7 @@ class _PowerOrbState extends State<_PowerOrb> with SingleTickerProviderStateMixi
     final Color ink;
     if (connected) {
       gradient = [c.orbConnA, c.orbConnB];
-      ink = c.accentInk;
+      ink = const Color(0xFF231308);
     } else if (busy) {
       gradient = [c.orbWarnA, c.orbWarnB];
       ink = const Color(0xFF14110A);
@@ -695,7 +695,7 @@ class _ServerPill extends StatelessWidget {
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
                       fontFeatures: const [FontFeature.tabularFigures()],
-                      color: rttMs < 200 ? c.accent : (rttMs < 550 ? c.warn : c.danger),
+                      color: rttMs < 200 ? c.success : (rttMs < 550 ? c.warn : c.danger),
                     ),
                   ),
                 ),

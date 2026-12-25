@@ -4,6 +4,16 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseStore = System.getenv("NEXVPN_KEYSTORE_PATH")
+val releasePassword = System.getenv("NEXVPN_SIGNING_PASSWORD")
+val releaseRequested = releaseStore != null || releasePassword != null
+if (releaseRequested) {
+    require(!releaseStore.isNullOrBlank() && !releasePassword.isNullOrBlank()) {
+        "Provide both NEXVPN_KEYSTORE_PATH and NEXVPN_SIGNING_PASSWORD."
+    }
+    require(file(releaseStore!!).isFile) { "Release keystore does not exist." }
+}
+
 android {
     namespace = "com.nexvpn.nexvpn"
     compileSdk = flutter.compileSdkVersion
@@ -27,11 +37,26 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (releaseRequested) {
+            create("nexvpnRelease") {
+                storeFile = file(releaseStore!!)
+                storeType = "PKCS12"
+                storePassword = releasePassword
+                keyAlias = "nexvpn"
+                keyPassword = releasePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: replace with a real release signing config before publishing.
-            // Debug signing keeps local release builds installable.
-            signingConfig = signingConfigs.getByName("debug")
+            // A normal CI build stays a development APK. The protected release
+            // job re-signs the artifact and verifies its expected certificate.
+            // Local owner builds can opt into the same stable keystore.
+            signingConfig = signingConfigs.getByName(
+                if (releaseRequested) "nexvpnRelease" else "debug",
+            )
         }
     }
 

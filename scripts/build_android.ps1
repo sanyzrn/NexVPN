@@ -17,7 +17,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "flutter gen-l10n failed" }
     flutter analyze
     if ($LASTEXITCODE -ne 0) { throw "flutter analyze failed" }
-    flutter build apk --release
+    $BuildArgs = @("build", "apk", "--release")
+    if ($env:NEXVPN_UPDATE_PUBLIC_KEY) {
+        $BuildArgs += "--dart-define=NEXVPN_UPDATE_PUBLIC_KEY=$env:NEXVPN_UPDATE_PUBLIC_KEY"
+    }
+    if ($env:NEXVPN_UPDATE_CHANNEL) {
+        $BuildArgs += "--dart-define=NEXVPN_UPDATE_CHANNEL=$env:NEXVPN_UPDATE_CHANNEL"
+    }
+    flutter @BuildArgs
     if ($LASTEXITCODE -ne 0) { throw "flutter build apk failed" }
 } finally {
     Pop-Location

@@ -514,7 +514,7 @@ Color stateColor(BuildContext context, TunnelState state) {
   final c = context.colors;
   switch (state) {
     case TunnelState.connected:
-      return c.accent;
+      return c.success;
     case TunnelState.connecting:
     case TunnelState.switching:
     case TunnelState.disconnecting:

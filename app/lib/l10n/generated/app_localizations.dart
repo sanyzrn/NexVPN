@@ -1021,6 +1021,144 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Showing saved server list — refresh failed.'**
   String get serversStaleNote;
+
+  /// No description provided for @updateTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Software update'**
+  String get updateTitle;
+
+  /// No description provided for @updateCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for updates'**
+  String get updateCheck;
+
+  /// No description provided for @updateUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified updates are not configured for this build.'**
+  String get updateUnavailable;
+
+  /// No description provided for @updateCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date'**
+  String get updateCurrent;
+
+  /// No description provided for @updateAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version} is available'**
+  String updateAvailable(String version);
+
+  /// No description provided for @updateSize.
+  ///
+  /// In en, this message translates to:
+  /// **'Download size: {size} MB'**
+  String updateSize(String size);
+
+  /// No description provided for @updateChanges.
+  ///
+  /// In en, this message translates to:
+  /// **'Release notes'**
+  String get updateChanges;
+
+  /// No description provided for @updateDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Download update'**
+  String get updateDownload;
+
+  /// No description provided for @updateInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install update'**
+  String get updateInstall;
+
+  /// No description provided for @updateCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get updateCancel;
+
+  /// No description provided for @updateChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking signed release metadata…'**
+  String get updateChecking;
+
+  /// No description provided for @updatePreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing verified installer…'**
+  String get updatePreparing;
+
+  /// No description provided for @updateProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading… {percent}%'**
+  String updateProgress(int percent);
+
+  /// No description provided for @updateInstallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Install version {version}?'**
+  String updateInstallTitle(String version);
+
+  /// No description provided for @updateInstallConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'The app may close during installation. Continue to the system installer, which will ask for your approval. Your VPN must remain disconnected.'**
+  String get updateInstallConfirm;
+
+  /// No description provided for @updateNetworkFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not reach GitHub Releases. Try again later.'**
+  String get updateNetworkFailed;
+
+  /// No description provided for @updateVerificationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Release verification failed. No update can be installed.'**
+  String get updateVerificationFailed;
+
+  /// No description provided for @updateDownloadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The download was incomplete or its hash did not match. Download again.'**
+  String get updateDownloadFailed;
+
+  /// No description provided for @updateCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Update cancelled.'**
+  String get updateCancelled;
+
+  /// No description provided for @updateInstallFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The system installer could not be opened or rejected the file.'**
+  String get updateInstallFailed;
+
+  /// No description provided for @updateDisconnectFirst.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect the VPN before installing an update.'**
+  String get updateDisconnectFirst;
+
+  /// No description provided for @updateInstallPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow installs from NexVPN in Android Settings, then return and tap Install update again.'**
+  String get updateInstallPermission;
+
+  /// No description provided for @updateInstallerOpened.
+  ///
+  /// In en, this message translates to:
+  /// **'System installer opened. Complete installation there.'**
+  String get updateInstallerOpened;
 }
 
 class _AppLocalizationsDelegate
