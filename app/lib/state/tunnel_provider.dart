@@ -65,6 +65,7 @@ class ServersState {
 
 class ServersNotifier extends Notifier<ServersState> {
   int _loadGen = 0;
+  int _lastForcedLoginRevision = 0;
   bool _disposed = false;
   bool _refreshInFlight = false;
   DateTime? _lastAutoRefresh;
@@ -76,29 +77,35 @@ class ServersNotifier extends Notifier<ServersState> {
       _disposed = true;
       _loadGen++;
     });
-    // Watch only account identity and entitlement fields so refreshing
-    // lastVerifiedAt/quota metadata never rebuilds the notifier or cancels
-    // an in-flight server list refresh.
+    // Watch only account identity, entitlement fields, and interactive login
+    // revision so refreshing quota metadata never cancels an in-flight fetch,
+    // while every successful login immediately refreshes allowed servers.
     final cacheIdentity = ref.watch(authProvider.select((s) {
       final sess = s.session;
       if (sess == null) return null;
       final alc = [...sess.alc]..sort();
       return '${sess.accountKey}|${sess.isPremium ? 1 : 0}|${sess.locHash}|${alc.join(',')}';
     }));
+    final loginRevision = ref.watch(authProvider.select((s) => s.loginRevision));
     final session = ref.read(authProvider).session;
     if (cacheIdentity == null || session == null) {
       return const ServersState();
     }
+    final forceAfterLogin =
+        loginRevision > 0 && loginRevision != _lastForcedLoginRevision;
+    if (forceAfterLogin) {
+      _lastForcedLoginRevision = loginRevision;
+    }
     final cache = ref.watch(serverCacheProvider);
     final cached = cache.readEntry(session, allowStale: true);
     if (cached != null) {
-      if (!cached.isFresh) {
+      if (!cached.isFresh || forceAfterLogin) {
         final gen = ++_loadGen;
         Future.microtask(() => _fetch(session, gen: gen, preserveExisting: true));
       }
       return ServersState(
         nodes: cached.nodes,
-        isRefreshing: !cached.isFresh,
+        isRefreshing: !cached.isFresh || forceAfterLogin,
         isStale: !cached.isFresh,
         lastUpdatedAt: cached.cachedAt,
       );
@@ -255,12 +262,16 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
 
   @override
   TunnelSnapshot build() {
+    final initialSettings = ref.read(settingsProvider);
     controller = TunnelController(
       provider: ref.watch(vpnProviderProvider),
       engine: ref.watch(tunnelEngineProvider),
       store: ref.watch(credentialStoreProvider),
       configBuilder: ref.watch(configBuilderProvider),
       latencyProber: ref.watch(latencyProberProvider),
+      initialPortMode: initialSettings.proxyPortMode,
+      initialAutoSwitchEnabled: initialSettings.autoSwitchEnabled,
+      initialAutoSwitchIntervalSeconds: initialSettings.autoSwitchIntervalSeconds,
       onHostsMeasured: (entries) {
         if (!_disposed) {
           ref.read(latencyProvider.notifier).recordEntries(entries);
@@ -268,6 +279,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       },
       latencySnapshot: () => _disposed ? const <String, HostLatencyEntry>{} : ref.read(latencyProvider).byHost,
       extraRemoteDomains: () => ref.read(apiClientProvider).activeExtraApiDomains,
+      findReplacementCandidates: _findHealthyReplacements,
       onSessionFatal: (err) {
         if (!_disposed) {
           unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
@@ -284,6 +296,20 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       },
       logger: ref.watch(loggerProvider),
     );
+    ref.listen<SettingsState>(settingsProvider, (prev, next) {
+      if (_disposed) return;
+      if (prev?.proxyPortMode != next.proxyPortMode) {
+        controller.updatePortMode(next.proxyPortMode);
+        ref.read(latencyProvider.notifier).markAllStale();
+      }
+      if (prev?.autoSwitchEnabled != next.autoSwitchEnabled ||
+          prev?.autoSwitchIntervalSeconds != next.autoSwitchIntervalSeconds) {
+        controller.updateAutoSwitch(
+          enabled: next.autoSwitchEnabled,
+          intervalSeconds: next.autoSwitchIntervalSeconds,
+        );
+      }
+    });
     controller.onChanged = () {
       if (_disposed) return;
       final snap = controller.snapshot;
@@ -309,6 +335,92 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       controller.dispose();
     });
     return controller.snapshot;
+  }
+
+  Future<List<ServerCandidate>> _findHealthyReplacements({
+    required AuthSession session,
+    required int excludeDcId,
+    required Map<int, DateTime> cooldowns,
+    required List<int> ports,
+    required String? excludeTunIp,
+  }) async {
+    final servers = await ref.read(serversStateProvider.notifier).ensureLoaded();
+    if (servers.where((n) => !n.locked && n.dcId != excludeDcId).isEmpty) {
+      return const <ServerCandidate>[];
+    }
+    final existingLatency = ref.read(latencyProvider).byHost;
+    final shortlist = buildAutopilotShortlist(
+      servers: servers,
+      latencyByHost: existingLatency,
+      apiBestDcId: ref.read(serverCacheProvider).readCachedBestDcId(session: session),
+      excludeDcIds: <int>{excludeDcId},
+      dcCooldowns: cooldowns,
+      expectedPort: ports.first,
+      maxCandidates: 6,
+    );
+    if (shortlist.isEmpty) return const <ServerCandidate>[];
+
+    final store = ref.read(credentialStoreProvider);
+    final provider = ref.read(vpnProviderProvider);
+    ProxyCredentials creds;
+    try {
+      creds = await store.readProxyCredentials() ?? await provider.fetchProxyCredentials(session);
+    } on AppError catch (err) {
+      if (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended) {
+        unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
+      }
+      return const <ServerCandidate>[];
+    } catch (_) {
+      return const <ServerCandidate>[];
+    }
+
+    final prober = ref.read(latencyProberProvider);
+    final primaryPort = ports.first;
+    final allTargets = shortlist.map((g) => g.first.hostname).toList(growable: false);
+    final merged = Map<String, HostLatencyEntry>.from(existingLatency);
+
+    Future<List<HostLatencyEntry>> probeOnPort(List<String> hosts, int port) async {
+      final measured = await prober.probeHosts(
+        hosts: hosts,
+        credentials: creds,
+        port: port,
+        timeoutMs: 3000,
+        concurrency: 6,
+        excludeTunIp: excludeTunIp,
+      );
+      if (measured.isNotEmpty) {
+        ref.read(latencyProvider.notifier).recordEntries(measured);
+        for (final e in measured) {
+          merged[e.host] = e;
+        }
+      }
+      return measured;
+    }
+
+    var measured = await probeOnPort(allTargets, primaryPort);
+    // In Auto mode, retry non-DNS, non-auth failures on the alternate verified port.
+    if (ports.length > 1) {
+      final retryTargets = measured
+          .where((e) =>
+              e.state == HostLatencyState.unreachable &&
+              e.status != ProbeStatus.dnsError)
+          .map((e) => e.host)
+          .toList(growable: false);
+      if (retryTargets.isNotEmpty &&
+          !measured.any((e) => e.state == HostLatencyState.reachable)) {
+        await probeOnPort(retryTargets, ports[1]);
+      }
+    }
+
+    final ranked = rankAutopilotCandidates(
+      shortlist: shortlist,
+      latencyByHost: merged,
+    );
+    return ranked
+        .where((c) => merged[c.primary.hostname]?.state == HostLatencyState.reachable)
+        .take(3)
+        .map((c) => (node: c.primary, siblings: c.siblings))
+        .toList(growable: false);
   }
 
   Future<void> connect(
@@ -356,11 +468,14 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     }
 
     final existingLatency = ref.read(latencyProvider).byHost;
+    final ports = ref.read(settingsProvider).proxyPortMode.candidatePorts();
+    final primaryPort = ports.first;
     final shortlist = buildAutopilotShortlist(
       servers: servers,
       latencyByHost: existingLatency,
       apiBestDcId: apiBestDcId,
       lastConnectedDcId: cache.readLastConnectedDcId(session: session),
+      expectedPort: primaryPort,
       maxCandidates: 6,
     );
     if (shortlist.isEmpty) return false;
@@ -369,7 +484,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     final toProbe = <String>[];
     for (final group in shortlist) {
       final host = group.first.hostname;
-      if (!(existingLatency[host]?.isFresh() ?? false)) {
+      if (!(existingLatency[host]?.isFresh(expectedPort: primaryPort) ?? false)) {
         toProbe.add(host);
       }
     }
@@ -378,12 +493,14 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       try {
         var creds = await store.readProxyCredentials() ??
             await provider.fetchProxyCredentials(session);
-        logger.info('autopilot probing ${toProbe.length} candidate location(s)');
+        logger.info('autopilot probing ${toProbe.length} candidate location(s) on port $primaryPort');
         var measured = await ref.read(latencyProberProvider).probeHosts(
               hosts: toProbe,
               credentials: creds,
+              port: primaryPort,
               timeoutMs: 3200,
               concurrency: 6,
+              excludeTunIp: state.tunAddress,
             );
         if (measured.isNotEmpty && measured.every((e) => e.state == HostLatencyState.authError)) {
           logger.warn('autopilot probe returned 407; refreshing credentials once');
@@ -391,9 +508,35 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
           measured = await ref.read(latencyProberProvider).probeHosts(
                 hosts: toProbe,
                 credentials: creds,
+                port: primaryPort,
                 timeoutMs: 3200,
                 concurrency: 6,
+                excludeTunIp: state.tunAddress,
               );
+        }
+        if (ports.length > 1 &&
+            measured.isNotEmpty &&
+            !measured.any((e) => e.state == HostLatencyState.reachable)) {
+          final retryHosts = measured
+              .where((e) =>
+                  e.state == HostLatencyState.unreachable &&
+                  e.status != ProbeStatus.dnsError)
+              .map((e) => e.host)
+              .toList(growable: false);
+          if (retryHosts.isNotEmpty) {
+            logger.info('autopilot retrying ${retryHosts.length} location(s) on port ${ports[1]}');
+            final altMeasured = await ref.read(latencyProberProvider).probeHosts(
+                  hosts: retryHosts,
+                  credentials: creds,
+                  port: ports[1],
+                  timeoutMs: 3200,
+                  concurrency: 6,
+                  excludeTunIp: state.tunAddress,
+                );
+            if (altMeasured.isNotEmpty) {
+              measured = <HostLatencyEntry>[...measured, ...altMeasured];
+            }
+          }
         }
         if (measured.isNotEmpty) {
           ref.read(latencyProvider.notifier).recordEntries(measured);
@@ -419,7 +562,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     final primary = ranked.first;
     final fallbacks = ranked
         .skip(1)
-        .take(1)
+        .take(2)
         .map((c) => (node: c.primary, siblings: c.siblings))
         .toList(growable: false);
     logger.info(
@@ -433,6 +576,8 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     );
     return state.state == TunnelState.connected;
   }
+
+  Future<void> cancel() => controller.cancel();
 
   Future<void> disconnect() => controller.disconnect();
 

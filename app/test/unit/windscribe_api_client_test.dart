@@ -201,13 +201,37 @@ void main() {
       expect(mapWindscribeError(code: 705).code, AppErrorCode.notAvailable);
       expect(mapWindscribeError(code: 706).code, AppErrorCode.accountSuspended);
       expect(mapWindscribeError(code: 707).code, AppErrorCode.ipBlocked);
+      expect(mapWindscribeError(code: 708).code, AppErrorCode.authTokenInvalid);
       expect(mapWindscribeError(code: 1337).code, AppErrorCode.authHashMissing);
+      expect(mapWindscribeError(code: 1340).code, AppErrorCode.twoFactorRequired);
+      expect(mapWindscribeError(code: 1341).code, AppErrorCode.twoFactorInvalid);
       expect(mapWindscribeError(code: 700).code, AppErrorCode.sessionCreationFailed);
     });
 
-    test('2FA responses are detected from the error message', () {
-      final err = mapWindscribeError(code: 999, message: '2FA code is invalid');
-      expect(err.code, AppErrorCode.twoFactorInvalid);
+    test('2FA responses are detected accurately from message and errorDescription', () {
+      final invalidErr = mapWindscribeError(code: 999, message: '2FA code is invalid');
+      expect(invalidErr.code, AppErrorCode.twoFactorInvalid);
+      final reqErr = mapWindscribeError(code: 999, message: '2FA code required');
+      expect(reqErr.code, AppErrorCode.twoFactorRequired);
+      final captchaErr = mapWindscribeError(code: 999, message: 'Invalid captcha solution');
+      expect(captchaErr.code, AppErrorCode.captchaFailed);
+    });
+
+    test('HTTP 503 on GET fails over to backup host without fatal error', () async {
+      final adapter = FakeAdapter((options) async {
+        if (options.uri.host == 'api.windscribe.com') {
+          return ResponseBody.fromString('Service Unavailable', 503);
+        }
+        return jsonResponse(<String, dynamic>{
+          'data': <String, dynamic>{'session_auth_hash': 'session-hash', 'username': 'tester'},
+        });
+      });
+      final client = WindscribeApiClient(dio: Dio()..httpClientAdapter = adapter);
+      await client.getSession('session-hash');
+      expect(adapter.requests.map((r) => r.uri.host).toList(), <String>[
+        'api.windscribe.com',
+        'api.totallyacdn.com',
+      ]);
     });
 
     test('idempotent GET fails over to the approved backup host', () async {

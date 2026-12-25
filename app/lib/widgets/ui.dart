@@ -517,6 +517,7 @@ Color stateColor(BuildContext context, TunnelState state) {
       return c.success;
     case TunnelState.connecting:
     case TunnelState.switching:
+    case TunnelState.reconnecting:
     case TunnelState.disconnecting:
       return c.warn;
     case TunnelState.error:

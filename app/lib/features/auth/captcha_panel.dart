@@ -42,6 +42,7 @@ class _CaptchaPanelState extends State<CaptchaPanel> {
   Size _pieceSource = const Size(44, 44);
 
   double _position = 0;
+  double? _dragGrabOffset;
   final List<int> _trailX = <int>[];
   final List<int> _trailY = <int>[];
   int? _solution;
@@ -83,10 +84,23 @@ class _CaptchaPanelState extends State<CaptchaPanel> {
     }
   }
 
-  void _onPanUpdate(Offset local, double displayWidth, double scale, double pieceWidth) {
+  void _onPanStart(Offset local, double displayWidth, double pieceWidth) {
+    if (widget.busy) return;
+    _trailX.clear();
+    _trailY.clear();
+    if (local.dx >= _position && local.dx <= _position + pieceWidth) {
+      _dragGrabOffset = local.dx - _position;
+    } else {
+      _dragGrabOffset = pieceWidth / 2;
+    }
+    _onPanUpdate(local, displayWidth, pieceWidth);
+  }
+
+  void _onPanUpdate(Offset local, double displayWidth, double pieceWidth) {
     if (widget.busy) return;
     final maxX = (displayWidth - pieceWidth).clamp(0.0, displayWidth);
-    final next = (local.dx - pieceWidth / 2).clamp(0.0, maxX).toDouble();
+    final offset = _dragGrabOffset ?? (pieceWidth / 2);
+    final next = (local.dx - offset).clamp(0.0, maxX).toDouble();
     setState(() {
       _position = next;
       _solution = null;
@@ -101,6 +115,7 @@ class _CaptchaPanelState extends State<CaptchaPanel> {
   }
 
   void _onPanEnd(double scale) {
+    _dragGrabOffset = null;
     if (widget.busy || _trailX.isEmpty) return;
     final solution = scale <= 0 ? _position.round() : (_position / scale).round();
     setState(() {
@@ -146,20 +161,19 @@ class _CaptchaPanelState extends State<CaptchaPanel> {
             builder: (context, constraints) {
               final displayWidth = constraints.maxWidth;
               final scale = _bgSource.width <= 0 ? 1.0 : displayWidth / _bgSource.width;
-              final displayHeight = (_bgSource.height * scale).clamp(90.0, 220.0).toDouble();
-              final effectiveScale = _bgSource.height <= 0
-                  ? scale
-                  : displayHeight / _bgSource.height;
+              final displayHeight = (_bgSource.height * scale).clamp(64.0, 260.0).toDouble();
               final pieceWidth = (_pieceSource.width * scale).clamp(24.0, displayWidth).toDouble();
               final pieceHeight = (_pieceSource.height * scale).clamp(20.0, displayHeight).toDouble();
-              final top = ((challenge.top ?? 0) * effectiveScale).clamp(0.0, (displayHeight - pieceHeight).clamp(0.0, displayHeight)).toDouble();
+              final top = ((challenge.top ?? 0) * scale)
+                  .clamp(0.0, (displayHeight - pieceHeight).clamp(0.0, displayHeight))
+                  .toDouble();
               final maxX = (displayWidth - pieceWidth).clamp(0.0, displayWidth);
               final clampedPosition = _position.clamp(0.0, maxX).toDouble();
               return GestureDetector(
                 key: const Key('captchaTrack'),
                 behavior: HitTestBehavior.opaque,
-                onPanStart: (details) => _onPanUpdate(details.localPosition, displayWidth, scale, pieceWidth),
-                onPanUpdate: (details) => _onPanUpdate(details.localPosition, displayWidth, scale, pieceWidth),
+                onPanStart: (details) => _onPanStart(details.localPosition, displayWidth, pieceWidth),
+                onPanUpdate: (details) => _onPanUpdate(details.localPosition, displayWidth, pieceWidth),
                 onPanEnd: (_) => _onPanEnd(scale),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),

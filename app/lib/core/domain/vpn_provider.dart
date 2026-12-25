@@ -176,7 +176,13 @@ class LoginResult {
 abstract class VpnProvider {
   /// Step 1: fetch the login auth token. Returns a captcha challenge when
   /// Windscribe asks for one; otherwise continues to session creation.
-  Future<LoginResult> startLogin({required String username, required String password});
+  /// Pass [twoFactorCode] when re-acquiring a fresh token after a 2FA prompt
+  /// (e.g. error 1340/1341) or expired token (708).
+  Future<LoginResult> startLogin({
+    required String username,
+    required String password,
+    String? twoFactorCode,
+  });
 
   /// Legacy session restore by hash; returns null when no session exists.
   Future<AuthSession?> restoreSession();

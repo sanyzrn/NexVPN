@@ -354,6 +354,10 @@ func main() {
 }
 
 func handleCommand(r *runner.Runner, line string) bool {
+	return handleCommandWithPolicy(r, line, false)
+}
+
+func handleCommandWithPolicy(r *runner.Runner, line string, enforceServicePolicy bool) bool {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return false
@@ -382,6 +386,47 @@ func handleCommand(r *runner.Runner, line string) bool {
 		}
 		cancel()
 		emit(event{Event: "probe", Probe: &result})
+		return false
+	case "reload":
+		idx := strings.IndexByte(line, ' ')
+		if idx < 0 {
+			emit(event{Event: "reload_error", Code: "config_missing", Message: "missing config payload"})
+			return false
+		}
+		newConfig := strings.TrimSpace(line[idx+1:])
+		if newConfig == "" {
+			emit(event{Event: "reload_error", Code: "config_missing", Message: "empty config payload"})
+			return false
+		}
+		if enforceServicePolicy {
+			if err := runner.ValidateServiceConfig(newConfig); err != nil {
+				emit(event{Event: "reload_error", Code: "config_invalid", Message: err.Error()})
+				return false
+			}
+		} else if err := runner.ValidateConfig(newConfig); err != nil {
+			emit(event{Event: "reload_error", Code: "config_invalid", Message: err.Error()})
+			return false
+		}
+		// Pre-resolve and swap within the same elevated core process (zero extra UAC).
+		sel, err := startWithCollisionRetry(r, newConfig)
+		if err != nil {
+			code := classifyStartError(err)
+			if strings.HasPrefix(err.Error(), "config invalid:") {
+				code = "config_invalid"
+			}
+			emit(event{Event: "reload_error", Code: code, Message: err.Error()})
+			if !r.Running() {
+				emit(event{Event: "status", State: "stopped", Message: "reload_failed"})
+				return true
+			}
+			return false
+		}
+		tunAddr := ""
+		if sel != nil {
+			tunAddr = sel.Selected
+		}
+		flushDNSCache()
+		emit(event{Event: "reload_ok", State: "running", TunAddress: tunAddr, Replaced: sel != nil && sel.Replaced})
 		return false
 	case "stop", "quit":
 		return true

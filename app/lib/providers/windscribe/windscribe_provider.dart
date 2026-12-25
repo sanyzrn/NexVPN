@@ -26,7 +26,11 @@ class WindscribeProvider implements VpnProvider {
   final RedactedLogger? _logger;
 
   @override
-  Future<LoginResult> startLogin({required String username, required String password}) async {
+  Future<LoginResult> startLogin({
+    required String username,
+    required String password,
+    String? twoFactorCode,
+  }) async {
     final token = await _client.loginToken(username: username, password: password);
     if (token.captcha != null) {
       _logger?.info('login requires captcha');
@@ -36,7 +40,12 @@ class WindscribeProvider implements VpnProvider {
         secureToken: token.secureToken,
       );
     }
-    return _createSession(username: username, password: password, secureToken: token.secureToken);
+    return _createSession(
+      username: username,
+      password: password,
+      secureToken: token.secureToken,
+      twoFactorCode: twoFactorCode,
+    );
   }
 
   @override
@@ -82,19 +91,35 @@ class WindscribeProvider implements VpnProvider {
       _logger?.info('login ok user=${session.username} premium=${session.isPremium}');
       return LoginResult(outcome: LoginOutcome.authenticated, session: session);
     } on AppError catch (err) {
-      if (err.code == AppErrorCode.twoFactorInvalid ||
-          err.code == AppErrorCode.twoFactorRequired) {
-        _logger?.warn('login requires 2FA code');
+      // Once POST /Session responds with 1340/1341, the single-use secure_token
+      // has been consumed by Windscribe. Always return secureToken: null so the
+      // next 2FA submission fetches a brand-new token via AuthToken/login
+      // instead of triggering API error 708.
+      if (err.code == AppErrorCode.twoFactorRequired) {
+        _logger?.info('login requires 2FA code (ws=${err.wsErrorCode ?? 1340})');
+        return const LoginResult(
+          outcome: LoginOutcome.requiresTwoFactor,
+          secureToken: null,
+        );
+      }
+      if (err.code == AppErrorCode.twoFactorInvalid) {
+        _logger?.warn('login 2FA code rejected (ws=${err.wsErrorCode ?? 1341})');
         return LoginResult(
           outcome: LoginOutcome.requiresTwoFactor,
-          secureToken: secureToken,
+          secureToken: null,
           error: err,
+        );
+      }
+      if (err.code == AppErrorCode.unknown && looksLikeTwoFactorRequired(err.detail)) {
+        return const LoginResult(
+          outcome: LoginOutcome.requiresTwoFactor,
+          secureToken: null,
         );
       }
       if (err.code == AppErrorCode.unknown && looksLikeTwoFactorError(err.detail)) {
         return LoginResult(
           outcome: LoginOutcome.requiresTwoFactor,
-          secureToken: secureToken,
+          secureToken: null,
           error: AppError(AppErrorCode.twoFactorInvalid, detail: err.detail),
         );
       }

@@ -147,4 +147,33 @@ void main() {
     expect(probe['inbounds'], isEmpty);
     expect(probe['outbounds'], isNotEmpty);
   });
+
+  test('supports verified port 9443 and rejects unverified ports', () {
+    final cfg9443 = builder.build(
+      hostname: 'fra1.windscribe.example',
+      username: 'u',
+      password: 'p',
+      port: 9443,
+    );
+    final outbounds = (cfg9443['outbounds'] as List).cast<Map<String, dynamic>>();
+    final proxy = outbounds.firstWhere((o) => o['tag'] == 'proxy');
+    expect(proxy['server_port'], 9443);
+
+    for (final invalid in <int>[80, 8080, 8443, 0, 65536]) {
+      expect(
+        () => builder.build(
+          hostname: 'fra1.windscribe.example',
+          username: 'u',
+          password: 'p',
+          port: invalid,
+        ),
+        throwsArgumentError,
+      );
+    }
+
+    expect(ProxyPortMode.auto.candidatePorts(), <int>[443, 9443]);
+    expect(ProxyPortMode.auto.candidatePorts(preferredWorkingPort: 9443), <int>[9443, 443]);
+    expect(ProxyPortMode.port443.candidatePorts(preferredWorkingPort: 9443), <int>[443]);
+    expect(ProxyPortMode.port9443.candidatePorts(preferredWorkingPort: 443), <int>[9443]);
+  });
 }

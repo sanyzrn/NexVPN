@@ -266,6 +266,12 @@ abstract class AppLocalizations {
   /// **'Request signature was rejected.'**
   String get errorAuthHashMissing;
 
+  /// No description provided for @errorAuthTokenInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Login verification token expired. Try signing in again.'**
+  String get errorAuthTokenInvalid;
+
   /// No description provided for @errorSessionCreate.
   ///
   /// In en, this message translates to:
@@ -302,11 +308,29 @@ abstract class AppLocalizations {
   /// **'The proxy rejected the credentials.'**
   String get errorProxyAuthRequired;
 
+  /// No description provided for @errorDns.
+  ///
+  /// In en, this message translates to:
+  /// **'DNS lookup failed for the proxy server.'**
+  String get errorDns;
+
+  /// No description provided for @errorTcp.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not establish a TCP connection to the proxy port.'**
+  String get errorTcp;
+
   /// No description provided for @errorTlsError.
   ///
   /// In en, this message translates to:
   /// **'Secure connection failed. The server certificate is not trusted.'**
   String get errorTlsError;
+
+  /// No description provided for @errorTraffic.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy connected, but traffic through the tunnel failed.'**
+  String get errorTraffic;
 
   /// No description provided for @errorProbeTimeout.
   ///
@@ -319,6 +343,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Proxy check failed.'**
   String get errorProbeFailed;
+
+  /// No description provided for @errorAutoSwitchExhausted.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-switch paused — no healthy server is reachable right now.'**
+  String get errorAutoSwitchExhausted;
 
   /// No description provided for @errorAdminRequired.
   ///
@@ -398,11 +428,23 @@ abstract class AppLocalizations {
   /// **'Switching...'**
   String get stateSwitching;
 
+  /// No description provided for @stateReconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting...'**
+  String get stateReconnecting;
+
   /// No description provided for @stateDisconnecting.
   ///
   /// In en, this message translates to:
   /// **'Disconnecting...'**
   String get stateDisconnecting;
+
+  /// No description provided for @stateCancelling.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelling...'**
+  String get stateCancelling;
 
   /// No description provided for @stateError.
   ///
@@ -422,11 +464,155 @@ abstract class AppLocalizations {
   /// **'Disconnect'**
   String get orbDisconnect;
 
+  /// No description provided for @orbCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get orbCancel;
+
+  /// No description provided for @orbRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get orbRetry;
+
   /// No description provided for @orbBusy.
   ///
   /// In en, this message translates to:
   /// **'Wait'**
   String get orbBusy;
+
+  /// No description provided for @tapToConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to start encrypted proxy tunnel'**
+  String get tapToConnect;
+
+  /// No description provided for @tapToDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to disconnect safely'**
+  String get tapToDisconnect;
+
+  /// No description provided for @tapToCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to cancel attempt'**
+  String get tapToCancel;
+
+  /// No description provided for @phaseResolving.
+  ///
+  /// In en, this message translates to:
+  /// **'Resolving server and port...'**
+  String get phaseResolving;
+
+  /// No description provided for @phaseStartingCore.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting tunnel engine...'**
+  String get phaseStartingCore;
+
+  /// No description provided for @phaseVerifyingPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying HTTPS traffic path...'**
+  String get phaseVerifyingPath;
+
+  /// No description provided for @phaseFindingHealthy.
+  ///
+  /// In en, this message translates to:
+  /// **'Finding a healthy server...'**
+  String get phaseFindingHealthy;
+
+  /// No description provided for @phaseSwitchingServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Switching server cleanly...'**
+  String get phaseSwitchingServer;
+
+  /// No description provided for @phaseAutoSwitching.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-switching to healthy server...'**
+  String get phaseAutoSwitching;
+
+  /// No description provided for @phaseCancellingText.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping engine cleanly...'**
+  String get phaseCancellingText;
+
+  /// No description provided for @autoSwitchedNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Switched automatically after traffic loss'**
+  String get autoSwitchedNote;
+
+  /// No description provided for @connectionSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection'**
+  String get connectionSection;
+
+  /// No description provided for @proxyPortLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy port'**
+  String get proxyPortLabel;
+
+  /// No description provided for @proxyPortAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto'**
+  String get proxyPortAuto;
+
+  /// No description provided for @proxyPortHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified Windscribe HTTPS proxy ports (443 / 9443).'**
+  String get proxyPortHint;
+
+  /// No description provided for @autoSwitchLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-switch'**
+  String get autoSwitchLabel;
+
+  /// No description provided for @autoSwitchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch to the best healthy allowed server after confirmed traffic loss.'**
+  String get autoSwitchHint;
+
+  /// No description provided for @autoSwitchIntervalLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Check interval'**
+  String get autoSwitchIntervalLabel;
+
+  /// No description provided for @autoSwitchOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get autoSwitchOff;
+
+  /// No description provided for @secondsShort.
+  ///
+  /// In en, this message translates to:
+  /// **'{sec}s'**
+  String secondsShort(int sec);
+
+  /// No description provided for @activePortLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Active port'**
+  String get activePortLabel;
+
+  /// No description provided for @autoSwitchActiveBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto · {sec}s'**
+  String autoSwitchActiveBadge(int sec);
 
   /// No description provided for @statusProbing.
   ///

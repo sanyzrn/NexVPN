@@ -28,6 +28,7 @@ class WindowsTunnelEngine implements TunnelEngine {
 
   Process? _process;
   Completer<void>? _startCompleter;
+  Completer<void>? _reloadCompleter;
   Completer<ProbeResult>? _probeCompleter;
   bool _startedOk = false;
   bool _stopping = false;
@@ -116,6 +117,33 @@ class WindowsTunnelEngine implements TunnelEngine {
     }
   }
 
+  @override
+  Future<void> reload(String configJson, {String? probeConfigJson}) async {
+    final process = _process;
+    if (process == null || !_startedOk || _stopping) {
+      await start(configJson, probeConfigJson: probeConfigJson);
+      return;
+    }
+    final completer = Completer<void>();
+    _reloadCompleter = completer;
+    try {
+      process.stdin.writeln('reload $configJson');
+      await process.stdin.flush();
+    } catch (_) {
+      if (_reloadCompleter == completer) _reloadCompleter = null;
+      await start(configJson, probeConfigJson: probeConfigJson);
+      return;
+    }
+    try {
+      await completer.future.timeout(const Duration(seconds: 25));
+    } on TimeoutException {
+      await stop();
+      throw const AppError(AppErrorCode.coreStartFailed, detail: 'core reload timed out');
+    } finally {
+      if (_reloadCompleter == completer) _reloadCompleter = null;
+    }
+  }
+
   void _onLine(Process process, String line) {
     if (_process != process) return;
     if (line.trim().isEmpty) return;
@@ -151,6 +179,30 @@ class WindowsTunnelEngine implements TunnelEngine {
             replaced: replaced,
             message: map['message']?.toString(),
           ));
+        }
+        break;
+      case 'reload_ok':
+        final tunAddr = map['tun_address']?.toString();
+        final replaced = map['replaced'] == true;
+        final reloadComp = _reloadCompleter;
+        if (reloadComp != null && !reloadComp.isCompleted) {
+          reloadComp.complete();
+        }
+        if (!_events.isClosed && tunAddr != null && tunAddr.isNotEmpty) {
+          _events.add(EngineEvent(
+            kind: 'status',
+            state: 'tun_selected',
+            tunAddress: tunAddr,
+            replaced: replaced,
+          ));
+        }
+        break;
+      case 'reload_error':
+        final appError = _mapCoreError((map['code'] ?? '').toString(), (map['message'] ?? '').toString());
+        _logger?.error('core reload error ${appError.code.name}');
+        final reloadComp = _reloadCompleter;
+        if (reloadComp != null && !reloadComp.isCompleted) {
+          reloadComp.completeError(appError);
         }
         break;
       case 'probe':
@@ -212,6 +264,11 @@ class WindowsTunnelEngine implements TunnelEngine {
     if (start != null && !start.isCompleted) {
       start.completeError(const AppError(AppErrorCode.coreStartFailed, detail: 'core exited during start'));
     }
+    final reload = _reloadCompleter;
+    _reloadCompleter = null;
+    if (reload != null && !reload.isCompleted) {
+      reload.completeError(const AppError(AppErrorCode.coreExited, detail: 'core exited during reload'));
+    }
     final probe = _probeCompleter;
     _probeCompleter = null;
     if (probe != null && !probe.isCompleted) {
@@ -263,10 +320,15 @@ class WindowsTunnelEngine implements TunnelEngine {
     _startedOk = false;
     final start = _startCompleter;
     _startCompleter = null;
+    final reload = _reloadCompleter;
+    _reloadCompleter = null;
     final probe = _probeCompleter;
     _probeCompleter = null;
     if (start != null && !start.isCompleted) {
       start.completeError(const AppError(AppErrorCode.coreStartFailed, detail: 'start cancelled'));
+    }
+    if (reload != null && !reload.isCompleted) {
+      reload.completeError(const AppError(AppErrorCode.coreStartFailed, detail: 'reload cancelled'));
     }
     if (probe != null && !probe.isCompleted) {
       probe.complete(ProbeResult.failure(ProbeStatus.connectFailed, 'tunnel stopped'));

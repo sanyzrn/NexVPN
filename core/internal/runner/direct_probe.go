@@ -16,22 +16,25 @@ import (
 // HostLatencyRequest describes a lightweight direct HTTPS CONNECT batch probe.
 // No TUN device, routing rule, or sing-box instance is created.
 type HostLatencyRequest struct {
-	Hosts       []string `json:"hosts"`
-	Port        int      `json:"port,omitempty"`
-	Username    string   `json:"username"`
-	Password    string   `json:"password"`
-	Target      string   `json:"target,omitempty"`
-	TimeoutMs   int      `json:"timeout_ms,omitempty"`
-	Concurrency int      `json:"concurrency,omitempty"`
+	Hosts        []string `json:"hosts"`
+	Port         int      `json:"port,omitempty"`
+	Username     string   `json:"username"`
+	Password     string   `json:"password"`
+	Target       string   `json:"target,omitempty"`
+	TimeoutMs    int      `json:"timeout_ms,omitempty"`
+	Concurrency  int      `json:"concurrency,omitempty"`
+	ExcludeTunIP string   `json:"exclude_tun_ip,omitempty"`
 }
 
 // HostLatencyResult holds measured round-trip latency separate from DNS,
 // TCP, TLS, auth, and cold connection establishment time for a single proxy host.
 type HostLatencyResult struct {
 	Host        string `json:"host"`
+	Port        int    `json:"port,omitempty"`
 	ResolvedIP  string `json:"resolved_ip,omitempty"`
 	OK          bool   `json:"ok"`
 	Status      string `json:"status"`
+	Phase       string `json:"phase,omitempty"`
 	RTTMs       int64  `json:"rtt_ms,omitempty"`
 	EstablishMs int64  `json:"establish_ms,omitempty"`
 	DNSMs       *int64 `json:"dns_ms,omitempty"`
@@ -59,6 +62,19 @@ func ProbeHostLatency(
 	targetHost string,
 	timeout time.Duration,
 ) HostLatencyResult {
+	return probeHostLatencyWithBypass(parent, host, port, username, password, targetHost, timeout, 0)
+}
+
+func probeHostLatencyWithBypass(
+	parent context.Context,
+	host string,
+	port int,
+	username string,
+	password string,
+	targetHost string,
+	timeout time.Duration,
+	bypassIfaceIdx int,
+) HostLatencyResult {
 	host = strings.TrimSpace(host)
 	res := HostLatencyResult{Host: host, Status: ProbeConnectFailed}
 	if host == "" {
@@ -68,6 +84,7 @@ func ProbeHostLatency(
 	if port <= 0 || port > 65535 {
 		port = 443
 	}
+	res.Port = port
 	if timeout <= 0 {
 		timeout = 3500 * time.Millisecond
 	}
@@ -87,26 +104,43 @@ func ProbeHostLatency(
 	dnsStart := time.Now()
 	resolvedIP := ResolveHostIPv4(ctx, host, dnsTimeout)
 	res.DNSMs = int64Ptr(time.Since(dnsStart).Milliseconds())
-	dialHost := host
-	if resolvedIP != "" {
-		dialHost = resolvedIP
-		res.ResolvedIP = resolvedIP
+	if resolvedIP == "" {
+		res.Phase = "dns"
+		if ctx.Err() != nil {
+			res.Status = ProbeTimeout
+			res.Error = redactProbeError(ctx.Err())
+		} else {
+			res.Status = ProbeDNSError
+			res.Error = "dns lookup failed"
+		}
+		res.TotalMs = time.Since(totalStart).Milliseconds()
+		return res
 	}
+	usedCache := resolvedIP != host
+	res.ResolvedIP = resolvedIP
 	if err := ctx.Err(); err != nil {
-		pr := classifyError(ctx, ProbeResult{Target: targetAddr}, err)
+		pr := classifyPhaseError(ctx, ProbeResult{Target: targetAddr}, "dns", err)
 		res.Status = pr.Status
+		res.Phase = pr.Phase
 		res.Error = pr.Error
 		res.TotalMs = time.Since(totalStart).Milliseconds()
 		return res
 	}
 
 	dialer := &net.Dialer{}
+	if bypassIfaceIdx > 0 {
+		bindSocketToInterface(dialer, bypassIfaceIdx)
+	}
 	tcpStart := time.Now()
-	rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(dialHost, strconv.Itoa(port)))
+	rawConn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(resolvedIP, strconv.Itoa(port)))
 	res.TCPMs = int64Ptr(time.Since(tcpStart).Milliseconds())
 	if err != nil {
-		pr := classifyError(ctx, ProbeResult{Target: targetAddr}, err)
+		if usedCache {
+			InvalidateProxyIP(host, resolvedIP)
+		}
+		pr := classifyPhaseError(ctx, ProbeResult{Target: targetAddr}, "tcp", err)
 		res.Status = pr.Status
+		res.Phase = pr.Phase
 		res.Error = pr.Error
 		res.TotalMs = time.Since(totalStart).Milliseconds()
 		return res
@@ -125,8 +159,12 @@ func ProbeHostLatency(
 	})
 	if err := pTLS.HandshakeContext(ctx); err != nil {
 		res.ProxyTLSMs = int64Ptr(time.Since(tlsStart).Milliseconds())
-		pr := classifyError(ctx, ProbeResult{Target: targetAddr}, err)
+		if usedCache {
+			InvalidateProxyIP(host, resolvedIP)
+		}
+		pr := classifyPhaseError(ctx, ProbeResult{Target: targetAddr}, "proxy_tls", err)
 		res.Status = pr.Status
+		res.Phase = pr.Phase
 		res.Error = pr.Error
 		res.TotalMs = time.Since(totalStart).Milliseconds()
 		return res
@@ -150,8 +188,9 @@ func ProbeHostLatency(
 	reqBuf.WriteString("\r\n")
 	if _, err := pTLS.Write([]byte(reqBuf.String())); err != nil {
 		res.ProxyAuthMs = int64Ptr(time.Since(authStart).Milliseconds())
-		pr := classifyError(ctx, ProbeResult{Target: targetAddr}, err)
+		pr := classifyPhaseError(ctx, ProbeResult{Target: targetAddr}, "proxy_auth", err)
 		res.Status = pr.Status
+		res.Phase = pr.Phase
 		res.Error = pr.Error
 		res.TotalMs = time.Since(totalStart).Milliseconds()
 		return res
@@ -160,8 +199,9 @@ func ProbeHostLatency(
 	connectResp, err := http.ReadResponse(proxyReader, &http.Request{Method: http.MethodConnect})
 	res.ProxyAuthMs = int64Ptr(time.Since(authStart).Milliseconds())
 	if err != nil {
-		pr := classifyError(ctx, ProbeResult{Target: targetAddr}, err)
+		pr := classifyPhaseError(ctx, ProbeResult{Target: targetAddr}, "proxy_auth", err)
 		res.Status = pr.Status
+		res.Phase = pr.Phase
 		res.Error = pr.Error
 		res.TotalMs = time.Since(totalStart).Milliseconds()
 		return res
@@ -169,6 +209,7 @@ func ProbeHostLatency(
 	_ = connectResp.Body.Close()
 	if connectResp.StatusCode == http.StatusProxyAuthRequired {
 		res.Status = ProbeProxyAuthRequired
+		res.Phase = "proxy_auth"
 		res.HTTPStatus = connectResp.StatusCode
 		res.Error = "proxy authentication required"
 		res.TotalMs = time.Since(totalStart).Milliseconds()
@@ -176,6 +217,7 @@ func ProbeHostLatency(
 	}
 	if connectResp.StatusCode != http.StatusOK {
 		res.Status = ProbeConnectFailed
+		res.Phase = "proxy_auth"
 		res.HTTPStatus = connectResp.StatusCode
 		res.Error = "unexpected proxy status " + strconv.Itoa(connectResp.StatusCode)
 		res.TotalMs = time.Since(totalStart).Milliseconds()
@@ -190,10 +232,15 @@ func ProbeHostLatency(
 
 	probeRes := ProbeResult{Target: targetAddr}
 	if err := probeOverTunnelConn(ctx, tunnelConn, targetName, totalStart, &probeRes); err != nil {
-		probeRes = classifyError(ctx, probeRes, err)
+		phase := probeRes.Phase
+		if phase == "" {
+			phase = "target_tls"
+		}
+		probeRes = classifyPhaseError(ctx, probeRes, phase, err)
 	}
 	res.OK = probeRes.OK
 	res.Status = probeRes.Status
+	res.Phase = probeRes.Phase
 	res.RTTMs = probeRes.RTTMs
 	res.TargetTLSMs = probeRes.TargetTLSMs
 	res.HTTPMs = probeRes.HTTPMs
@@ -255,6 +302,7 @@ func ProbeHostsBatch(
 
 	jobs := make(chan string)
 	results := make([]HostLatencyResult, 0, len(hosts))
+	bypassIfaceIdx := physicalInterfaceForBypass(req.ExcludeTunIP)
 	var resMu sync.Mutex
 	var wg sync.WaitGroup
 
@@ -266,7 +314,7 @@ func ProbeHostsBatch(
 				if ctx.Err() != nil {
 					return
 				}
-				r := ProbeHostLatency(ctx, host, port, req.Username, req.Password, target, timeout)
+				r := probeHostLatencyWithBypass(ctx, host, port, req.Username, req.Password, target, timeout, bypassIfaceIdx)
 				if ctx.Err() != nil && !r.OK {
 					return
 				}

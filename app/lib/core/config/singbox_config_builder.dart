@@ -18,12 +18,51 @@ import 'dart:convert';
 /// - Multiple healthy sibling hosts in the same datacenter are grouped in a
 ///   single `urltest` outbound tagged `proxy` (never falling back to `direct`)
 ///   so failover happens inside one tunnel without restarting WinTUN/VPN.
+/// Verified Windscribe HTTPS proxy port mode.
+/// Only `443` and `9443` are supported in `Windscribe/browser-extension-mv3`.
+enum ProxyPortMode {
+  auto,
+  port443,
+  port9443;
+
+  List<int> candidatePorts({int? preferredWorkingPort}) {
+    switch (this) {
+      case ProxyPortMode.port443:
+        return const <int>[443];
+      case ProxyPortMode.port9443:
+        return const <int>[9443];
+      case ProxyPortMode.auto:
+        if (preferredWorkingPort == 9443) {
+          return const <int>[9443, 443];
+        }
+        return const <int>[443, 9443];
+    }
+  }
+
+  int get primaryPort => this == ProxyPortMode.port9443 ? 9443 : 443;
+
+  String get storageValue => switch (this) {
+        ProxyPortMode.auto => 'auto',
+        ProxyPortMode.port443 => '443',
+        ProxyPortMode.port9443 => '9443',
+      };
+
+  static ProxyPortMode fromStorage(String? value) => switch (value) {
+        '443' => ProxyPortMode.port443,
+        '9443' => ProxyPortMode.port9443,
+        _ => ProxyPortMode.auto,
+      };
+}
+
 class SingboxConfigBuilder {
   static const String proxyTag = 'proxy';
   static const String directTag = 'direct';
   static const String defaultProbeTarget = 'cp.cloudflare.com';
+  static const String secondaryProbeTarget = 'connectivitycheck.gstatic.com';
 
   static const int proxyPort = 443;
+  static const int altProxyPort = 9443;
+  static const List<int> supportedPorts = <int>[proxyPort, altProxyPort];
   static const int maxSiblingHosts = 10;
 
   /// Exact Windscribe control-plane hosts and OS connectivity-check domains
@@ -54,11 +93,15 @@ class SingboxConfigBuilder {
     required String hostname,
     required String username,
     required String password,
+    int port = proxyPort,
     List<String> siblingHostnames = const <String>[],
     List<String> extraRemoteDomains = const <String>[],
     String? tunAddress,
     bool includeTun = true,
   }) {
+    if (!supportedPorts.contains(port)) {
+      throw ArgumentError.value(port, 'port', 'Only verified Windscribe proxy ports 443 and 9443 are supported.');
+    }
     final hosts = <String>[];
     void addHost(String raw) {
       final h = raw.trim().toLowerCase();
@@ -91,6 +134,7 @@ class SingboxConfigBuilder {
         outbounds.add(_httpOutbound(
           tag: tag,
           host: hosts[i],
+          port: port,
           username: username,
           password: password,
         ));
@@ -111,6 +155,7 @@ class SingboxConfigBuilder {
       outbounds.add(_httpOutbound(
         tag: proxyTag,
         host: primary,
+        port: port,
         username: username,
         password: password,
       ));
@@ -206,6 +251,7 @@ class SingboxConfigBuilder {
   Map<String, dynamic> _httpOutbound({
     required String tag,
     required String host,
+    required int port,
     required String username,
     required String password,
   }) =>
@@ -213,7 +259,7 @@ class SingboxConfigBuilder {
         'type': 'http',
         'tag': tag,
         'server': host,
-        'server_port': proxyPort,
+        'server_port': port,
         'username': username,
         'password': password,
         'connect_timeout': '4s',
@@ -229,6 +275,7 @@ class SingboxConfigBuilder {
     required String hostname,
     required String username,
     required String password,
+    int port = proxyPort,
     List<String> siblingHostnames = const <String>[],
     List<String> extraRemoteDomains = const <String>[],
     String? tunAddress,
@@ -238,6 +285,7 @@ class SingboxConfigBuilder {
         hostname: hostname,
         username: username,
         password: password,
+        port: port,
         siblingHostnames: siblingHostnames,
         extraRemoteDomains: extraRemoteDomains,
         tunAddress: tunAddress,
@@ -251,6 +299,7 @@ class SingboxConfigBuilder {
     required String hostname,
     required String username,
     required String password,
+    int port = proxyPort,
     List<String> siblingHostnames = const <String>[],
     List<String> extraRemoteDomains = const <String>[],
   }) =>
@@ -258,6 +307,7 @@ class SingboxConfigBuilder {
         hostname: hostname,
         username: username,
         password: password,
+        port: port,
         siblingHostnames: siblingHostnames,
         extraRemoteDomains: extraRemoteDomains,
         includeTun: false,

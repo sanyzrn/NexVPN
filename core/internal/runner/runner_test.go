@@ -299,8 +299,8 @@ func TestProbeProxyTimeout(t *testing.T) {
 	}
 	defer r.Stop()
 	result := r.ProbeProxy(context.Background(), "target.invalid:443", 1500*time.Millisecond)
-	if result.OK || result.Status != ProbeConnectFailed && result.Status != ProbeTimeout {
-		t.Fatalf("expected connect failure, got %+v", result)
+	if result.OK || (result.Status != ProbeConnectFailed && result.Status != ProbeTimeout && result.Status != ProbeTCPError) {
+		t.Fatalf("expected tcp/timeout/connect failure, got %+v", result)
 	}
 }
 

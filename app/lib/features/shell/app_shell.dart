@@ -63,6 +63,8 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
         return l.stateConnecting;
       case TunnelState.switching:
         return l.stateSwitching;
+      case TunnelState.reconnecting:
+        return l.stateReconnecting;
       case TunnelState.disconnecting:
         return l.stateDisconnecting;
       case TunnelState.error:
@@ -81,7 +83,11 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     final auraColor = stateColor(context, state);
     final auraAlpha = switch (state) {
       TunnelState.connected => 0.16,
-      TunnelState.connecting || TunnelState.switching || TunnelState.disconnecting => 0.16,
+      TunnelState.connecting ||
+      TunnelState.switching ||
+      TunnelState.reconnecting ||
+      TunnelState.disconnecting =>
+        0.16,
       TunnelState.error => 0.11,
       TunnelState.disconnected => 0.0,
     };
@@ -122,7 +128,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
                   state: state,
                   trailingPill: _StatusChip(
                     state: state,
-                    label: _stateLabel(l, state),
+                    label: tunnel.isCancelling ? l.stateCancelling : _stateLabel(l, state),
                     onTap: () => setState(() => _tab = 0),
                   ),
                   onThemeTap: () => ref
@@ -158,8 +164,8 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
                       onChanged: (value) => setState(() => _tab = value),
                       items: [
                         GooeyNavItem(
-                          icon: Icons.power_settings_new,
-                          activeIcon: Icons.power_settings_new,
+                          icon: Icons.shield_outlined,
+                          activeIcon: Icons.shield,
                           label: l.navConnect,
                         ),
                         GooeyNavItem(

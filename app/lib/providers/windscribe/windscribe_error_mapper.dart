@@ -21,16 +21,30 @@ AppError mapWindscribeError({int? code, String? message, String? detail}) {
       return AppError(AppErrorCode.accountSuspended, detail: safeDetail, wsErrorCode: code);
     case WindscribeConstants.errorIpBlocked:
       return AppError(AppErrorCode.ipBlocked, detail: safeDetail, wsErrorCode: code);
+    case WindscribeConstants.errorAuthTokenInvalid:
+      return AppError(AppErrorCode.authTokenInvalid, detail: safeDetail, wsErrorCode: code);
     case WindscribeConstants.errorMissingAuthHash:
       return AppError(AppErrorCode.authHashMissing, detail: safeDetail, wsErrorCode: code);
-  }
-  if (looksLikeTwoFactorError(message)) {
-    return AppError(AppErrorCode.twoFactorInvalid, detail: safeDetail, wsErrorCode: code);
+    case WindscribeConstants.errorTwoFactorRequired:
+      return AppError(AppErrorCode.twoFactorRequired, detail: safeDetail, wsErrorCode: code);
+    case WindscribeConstants.errorTwoFactorInvalid:
+      return AppError(AppErrorCode.twoFactorInvalid, detail: safeDetail, wsErrorCode: code);
   }
   if (looksLikeTwoFactorRequired(message)) {
     return AppError(AppErrorCode.twoFactorRequired, detail: safeDetail, wsErrorCode: code);
   }
+  if (looksLikeTwoFactorError(message)) {
+    return AppError(AppErrorCode.twoFactorInvalid, detail: safeDetail, wsErrorCode: code);
+  }
+  if (looksLikeCaptchaError(message)) {
+    return AppError(AppErrorCode.captchaFailed, detail: safeDetail, wsErrorCode: code);
+  }
   return AppError(AppErrorCode.unknown, detail: safeDetail, wsErrorCode: code);
+}
+
+bool looksLikeCaptchaError(String? message) {
+  final lower = (message ?? '').toLowerCase();
+  return lower.contains('captcha') || lower.contains('puzzle');
 }
 
 bool looksLikeTwoFactorError(String? message) {

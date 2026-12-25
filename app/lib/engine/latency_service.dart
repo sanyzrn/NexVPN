@@ -21,6 +21,8 @@ class HostLatencyEntry {
   const HostLatencyEntry({
     required this.host,
     required this.state,
+    this.port,
+    this.phase,
     this.rttMs,
     this.establishMs,
     this.dnsMs,
@@ -39,6 +41,8 @@ class HostLatencyEntry {
 
   final String host;
   final HostLatencyState state;
+  final int? port;
+  final String? phase;
   final int? rttMs;
   final int? establishMs;
   final int? dnsMs;
@@ -54,9 +58,12 @@ class HostLatencyEntry {
   final String? error;
   final DateTime? measuredAt;
 
-  bool isFresh({Duration ttl = const Duration(minutes: 3), DateTime? now}) {
+  bool isFresh({Duration ttl = const Duration(minutes: 3), DateTime? now, int? expectedPort}) {
     final ts = measuredAt;
     if (ts == null || state == HostLatencyState.untested || state == HostLatencyState.measuring) {
+      return false;
+    }
+    if (expectedPort != null && port != null && port != expectedPort) {
       return false;
     }
     return (now ?? DateTime.now()).difference(ts) <= ttl;
@@ -65,6 +72,8 @@ class HostLatencyEntry {
   HostLatencyEntry markStale() => HostLatencyEntry(
         host: host,
         state: state,
+        port: port,
+        phase: phase,
         rttMs: rttMs,
         establishMs: establishMs,
         dnsMs: dnsMs,
@@ -86,9 +95,12 @@ class HostLatencyEntry {
     final statusStr = (json['status'] ?? '').toString();
     final status = switch (statusStr) {
       'ok' => ProbeStatus.ok,
+      'dns_error' => ProbeStatus.dnsError,
+      'tcp_error' => ProbeStatus.tcpError,
       'proxy_auth_required' => ProbeStatus.proxyAuthRequired,
       'tls_error' => ProbeStatus.tlsError,
       'timeout' => ProbeStatus.timeout,
+      'traffic_error' => ProbeStatus.trafficError,
       _ => ProbeStatus.connectFailed,
     };
     final state = ok
@@ -99,6 +111,8 @@ class HostLatencyEntry {
     return HostLatencyEntry(
       host: (json['host'] ?? '').toString(),
       state: state,
+      port: (json['port'] as num?)?.toInt(),
+      phase: json['phase']?.toString(),
       rttMs: ok ? (json['rtt_ms'] as num?)?.toInt() : null,
       establishMs: (json['establish_ms'] as num?)?.toInt(),
       dnsMs: (json['dns_ms'] as num?)?.toInt(),
@@ -132,6 +146,7 @@ abstract class HostLatencyProber {
     int port = SingboxConfigBuilder.proxyPort,
     int timeoutMs = 3500,
     int concurrency = 6,
+    String? excludeTunIp,
     void Function(HostLatencyEntry entry)? onResult,
     bool Function()? isCancelled,
   });
@@ -153,6 +168,7 @@ class PlatformHostLatencyProber implements HostLatencyProber {
     int port = SingboxConfigBuilder.proxyPort,
     int timeoutMs = 3500,
     int concurrency = 6,
+    String? excludeTunIp,
     void Function(HostLatencyEntry entry)? onResult,
     bool Function()? isCancelled,
   }) async {
@@ -171,6 +187,7 @@ class PlatformHostLatencyProber implements HostLatencyProber {
       'target': targetHost,
       'timeout_ms': timeoutMs,
       'concurrency': concurrency,
+      if (excludeTunIp != null && excludeTunIp.isNotEmpty) 'exclude_tun_ip': excludeTunIp,
     });
 
     if (!kIsWeb && Platform.isWindows) {
