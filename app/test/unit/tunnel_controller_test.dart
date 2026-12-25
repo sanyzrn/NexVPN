@@ -168,4 +168,66 @@ void main() {
     expect(controller.node, isNull);
     expect(controller.activeHost, isNull);
   });
+
+  test('unexpected core termination transitions connected state to error', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe]);
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode());
+    expect(controller.state, TunnelState.connected);
+
+    engine.emitEvent(const EngineEvent(kind: 'status', state: 'stopped', message: 'unexpected_exit'));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(controller.state, TunnelState.error);
+    expect(controller.error?.code, AppErrorCode.coreExited);
+    expect(controller.activeHost, isNull);
+    controller.dispose();
+  });
+
+  test('tun_selected event updates active TUN address in snapshot', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe]);
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode());
+    engine.emitEvent(const EngineEvent(
+      kind: 'status',
+      state: 'tun_selected',
+      tunAddress: '172.27.10.1/30',
+      replaced: true,
+    ));
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.tunAddress, '172.27.10.1/30');
+    expect(controller.snapshot.tunAddress, '172.27.10.1/30');
+    controller.dispose();
+  });
+
+  test('ProbeResult.fromJson parses phase timings and warm RTT', () {
+    final parsed = ProbeResult.fromJson(<String, dynamic>{
+      'ok': true,
+      'status': 'ok',
+      'rtt_ms': 95,
+      'total_ms': 4800,
+      'establish_ms': 4100,
+      'dns_ms': 980,
+      'tcp_ms': 140,
+      'proxy_tls_ms': 1200,
+      'proxy_auth_ms': 1780,
+      'target_tls_ms': 420,
+      'http_ms': 280,
+      'warm_rtt_ms': 95,
+      'rtt_is_warm': true,
+      'http_status': 204,
+      'target': 'cp.cloudflare.com:443',
+    });
+    expect(parsed.ok, isTrue);
+    expect(parsed.rttMs, 95);
+    expect(parsed.rttIsWarm, isTrue);
+    expect(parsed.dnsMs, 980);
+    expect(parsed.tcpMs, 140);
+    expect(parsed.proxyTlsMs, 1200);
+    expect(parsed.proxyAuthMs, 1780);
+    expect(parsed.targetTlsMs, 420);
+    expect(parsed.httpMs, 280);
+    expect(parsed.establishMs, 4100);
+    expect(parsed.totalMs, 4800);
+  });
 }

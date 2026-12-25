@@ -18,7 +18,11 @@ class RedactedLogger {
   static final RegExp _bearer = RegExp(r'Bearer\s+[A-Za-z0-9._~+/\-=]+', caseSensitive: false);
   static final RegExp _basic = RegExp(r'Basic\s+[A-Za-z0-9+/=]+', caseSensitive: false);
   static final RegExp _kvSecret = RegExp(
-    r'''["']?(password|session_auth_hash|secure_token|secure_token_sig|client_auth_hash|2fa_code|captcha_solution)["']?\s*[:=]\s*["']?[^"'&\s,}]+["']?''',
+    r'''["']?(password|proxy_password|proxy_username|session_auth_hash|secure_token|secure_token_sig|client_auth_hash|2fa_code|captcha_solution)["']?\s*[:=]\s*["']?[^"'&\s,}]+["']?''',
+    caseSensitive: false,
+  );
+  static final RegExp _authHeader = RegExp(
+    r'''["']?(authorization|proxy-authorization)["']?\s*[:=]\s*(?!Bearer\b|Basic\b)["']?[^"'&\s,}]+["']?''',
     caseSensitive: false,
   );
 
@@ -26,6 +30,7 @@ class RedactedLogger {
     var out = input
         .replaceAll(_bearer, 'Bearer <redacted>')
         .replaceAll(_basic, 'Basic <redacted>')
+        .replaceAllMapped(_authHeader, (m) => '${m.group(1)}: <redacted>')
         .replaceAllMapped(_kvSecret, (m) => '${m.group(1)}: <redacted>');
     // Scrub any remaining long base64-like Basic credentials.
     out = out.replaceAllMapped(

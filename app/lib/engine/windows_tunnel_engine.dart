@@ -13,6 +13,8 @@ import '../core/logging/redacted_logger.dart';
 class WindowsTunnelEngine implements TunnelEngine {
   WindowsTunnelEngine({RedactedLogger? logger}) : _logger = logger;
 
+  static final RegExp _safeProbeHost = RegExp(r'^[A-Za-z0-9._:\-\[\]]+$');
+
   final RedactedLogger? _logger;
   final StreamController<EngineEvent> _events = StreamController<EngineEvent>.broadcast();
 
@@ -20,6 +22,7 @@ class WindowsTunnelEngine implements TunnelEngine {
   Completer<void>? _startCompleter;
   Completer<ProbeResult>? _probeCompleter;
   bool _startedOk = false;
+  bool _stopping = false;
 
   @override
   Stream<EngineEvent> get events => _events.stream;
@@ -38,7 +41,8 @@ class WindowsTunnelEngine implements TunnelEngine {
       candidates.add('${start.path}${sep}core${sep}bin${sep}singbox-core.exe');
     }
     for (final candidate in candidates) {
-      if (await File(candidate).exists()) return candidate;
+      final file = File(candidate);
+      if (await file.exists()) return file.absolute.path;
     }
     return null;
   }
@@ -51,30 +55,37 @@ class WindowsTunnelEngine implements TunnelEngine {
       throw const AppError(AppErrorCode.coreUnavailable, detail: 'singbox-core.exe not found');
     }
     _startedOk = false;
+    _stopping = false;
     final Process process;
     try {
       process = await Process.start(corePath, const <String>[], runInShell: false);
     } catch (err) {
-      throw AppError(AppErrorCode.coreUnavailable, detail: err.toString());
+      throw AppError(AppErrorCode.coreUnavailable, detail: RedactedLogger.redact(err.toString()));
     }
     _process = process;
     _startCompleter = Completer<void>();
     _logger?.info('core started pid=${process.pid}');
 
-    process.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
-      final safe = RedactedLogger.redact(line);
-      if (safe.trim().isNotEmpty) _logger?.warn('core: $safe');
-    });
+    process.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(
+      (line) {
+        if (_process != process) return;
+        final safe = RedactedLogger.redact(line);
+        if (safe.trim().isNotEmpty) _logger?.warn('core: $safe');
+      },
+      onError: (_) {},
+    );
     process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(
-          _onLine,
-          onDone: _onProcessDone,
-          onError: (Object err) => _logger?.error('core stdout error'),
-        );
+      (line) => _onLine(process, line),
+      onDone: () => _onProcessDone(process),
+      onError: (Object err) {
+        if (_process == process) _logger?.error('core stdout error');
+      },
+    );
 
     try {
       process.stdin.writeln(configJson);
       await process.stdin.flush();
-    } catch (err) {
+    } catch (_) {
       await stop();
       throw const AppError(AppErrorCode.coreStartFailed, detail: 'cannot write config to core');
     }
@@ -91,7 +102,8 @@ class WindowsTunnelEngine implements TunnelEngine {
     }
   }
 
-  void _onLine(String line) {
+  void _onLine(Process process, String line) {
+    if (_process != process) return;
     if (line.trim().isEmpty) return;
     Map<String, dynamic> map;
     try {
@@ -106,11 +118,25 @@ class WindowsTunnelEngine implements TunnelEngine {
     switch (kind) {
       case 'status':
         final state = (map['state'] ?? '').toString();
-        _logger?.info('core state=$state');
+        final tunAddr = map['tun_address']?.toString();
+        final replaced = map['replaced'] == true;
+        if (state == 'tun_selected' && tunAddr != null && tunAddr.isNotEmpty) {
+          _logger?.info('tun selected=$tunAddr replaced=$replaced');
+        } else {
+          _logger?.info('core state=$state${tunAddr != null && tunAddr.isNotEmpty ? ' tun=$tunAddr' : ''}');
+        }
         if (state == 'running' && _startCompleter != null && !_startCompleter!.isCompleted) {
           _startCompleter!.complete();
         }
-        _events.add(EngineEvent(kind: 'status', state: state, message: map['message']?.toString()));
+        if (!_events.isClosed) {
+          _events.add(EngineEvent(
+            kind: 'status',
+            state: state,
+            tunAddress: tunAddr,
+            replaced: replaced,
+            message: map['message']?.toString(),
+          ));
+        }
         break;
       case 'probe':
         final raw = map['probe'];
@@ -129,7 +155,9 @@ class WindowsTunnelEngine implements TunnelEngine {
         if (completer != null && !completer.isCompleted) {
           completer.completeError(appError);
         }
-        _events.add(EngineEvent(kind: 'error', error: appError, message: appError.detail));
+        if (!_events.isClosed) {
+          _events.add(EngineEvent(kind: 'error', error: appError, message: appError.detail));
+        }
         break;
       default:
         break;
@@ -137,61 +165,84 @@ class WindowsTunnelEngine implements TunnelEngine {
   }
 
   AppError _mapCoreError(String code, String message) {
+    final safe = RedactedLogger.redact(message);
     switch (code) {
       case 'admin_required':
-        return AppError(AppErrorCode.adminRequired, detail: message);
+        return AppError(AppErrorCode.adminRequired, detail: safe);
       case 'wintun_missing':
-        return AppError(AppErrorCode.wintunMissing, detail: message);
+        return AppError(AppErrorCode.wintunMissing, detail: safe);
+      case 'tun_collision':
+        return AppError(AppErrorCode.tunCollision, detail: safe);
       case 'config_invalid':
       case 'config_missing':
       case 'core_start_failed':
-        return AppError(AppErrorCode.coreStartFailed, detail: message);
+        return AppError(AppErrorCode.coreStartFailed, detail: safe);
       default:
-        return AppError(AppErrorCode.coreStartFailed, detail: message.isEmpty ? code : message);
+        return AppError(AppErrorCode.coreStartFailed, detail: safe.isEmpty ? code : safe);
     }
   }
 
-  void _onProcessDone() {
-    _logger?.info('core exited');
+  void _onProcessDone(Process process) {
+    // Ignore late callbacks from an earlier terminated core process.
+    if (_process != process) return;
+    final wasStopping = _stopping;
+    _process = null;
+    _startedOk = false;
+    _logger?.info(wasStopping ? 'core exited cleanly' : 'core exited unexpectedly');
+
     final start = _startCompleter;
+    _startCompleter = null;
     if (start != null && !start.isCompleted) {
       start.completeError(const AppError(AppErrorCode.coreStartFailed, detail: 'core exited during start'));
     }
     final probe = _probeCompleter;
+    _probeCompleter = null;
     if (probe != null && !probe.isCompleted) {
       probe.complete(ProbeResult.failure(ProbeStatus.connectFailed, 'core exited'));
     }
-    _events.add(const EngineEvent(kind: 'status', state: 'stopped'));
+    if (!wasStopping && !_events.isClosed) {
+      _events.add(const EngineEvent(kind: 'status', state: 'stopped', message: 'unexpected_exit'));
+    }
   }
 
   @override
-  Future<ProbeResult> probe({String targetHost = 'cp.cloudflare.com', int timeoutMs = 8000}) async {
+  Future<ProbeResult> probe({
+    String targetHost = 'cp.cloudflare.com',
+    int timeoutMs = 8000,
+    bool detailed = false,
+  }) async {
     final process = _process;
-    if (process == null || !_startedOk) {
+    if (process == null || !_startedOk || _stopping) {
       return ProbeResult.failure(ProbeStatus.connectFailed, 'core is not running');
     }
+    final cleanTarget = targetHost.trim();
+    if (cleanTarget.isEmpty || !_safeProbeHost.hasMatch(cleanTarget)) {
+      return ProbeResult.failure(ProbeStatus.connectFailed, 'invalid probe target');
+    }
+    final safeTimeout = timeoutMs.clamp(500, 60000);
     final completer = Completer<ProbeResult>();
     _probeCompleter = completer;
+    final cmd = detailed ? 'probe_diag' : 'probe';
     try {
-      process.stdin.writeln('probe $targetHost $timeoutMs');
+      process.stdin.writeln('$cmd $cleanTarget $safeTimeout');
       await process.stdin.flush();
     } catch (_) {
-      _probeCompleter = null;
+      if (_probeCompleter == completer) _probeCompleter = null;
       return ProbeResult.failure(ProbeStatus.connectFailed, 'cannot send probe command');
     }
     try {
-      return await completer.future.timeout(Duration(milliseconds: timeoutMs + 4000));
+      return await completer.future.timeout(Duration(milliseconds: safeTimeout + 4000));
     } on TimeoutException {
       return ProbeResult.failure(ProbeStatus.timeout, 'probe command timed out');
     } finally {
-      _probeCompleter = null;
+      if (_probeCompleter == completer) _probeCompleter = null;
     }
   }
 
   @override
   Future<void> stop() async {
     final process = _process;
-    _process = null;
+    _stopping = true;
     _startedOk = false;
     final start = _startCompleter;
     _startCompleter = null;
@@ -203,7 +254,10 @@ class WindowsTunnelEngine implements TunnelEngine {
     if (probe != null && !probe.isCompleted) {
       probe.complete(ProbeResult.failure(ProbeStatus.connectFailed, 'tunnel stopped'));
     }
-    if (process == null) return;
+    if (process == null) {
+      _stopping = false;
+      return;
+    }
     try {
       process.stdin.writeln('stop');
       await process.stdin.flush();
@@ -212,10 +266,16 @@ class WindowsTunnelEngine implements TunnelEngine {
       // stdin may already be closed.
     }
     try {
-      await process.exitCode.timeout(const Duration(seconds: 4));
+      await process.exitCode.timeout(const Duration(seconds: 6));
     } on TimeoutException {
       process.kill();
       _logger?.warn('core did not exit in time; killed');
+      try {
+        await process.exitCode.timeout(const Duration(seconds: 2));
+      } catch (_) {}
+    } finally {
+      if (_process == process) _process = null;
+      _stopping = false;
     }
     _logger?.info('core stopped');
   }

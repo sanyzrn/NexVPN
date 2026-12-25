@@ -23,11 +23,18 @@ class SingboxConfigBuilder {
     'assets.totallyacdn.com',
   ];
 
+  static const String defaultTunAddress = '172.26.142.1/30';
+
   /// Full TUN configuration for the platform tunnel.
+  ///
+  /// On Windows, `singbox-core.exe` checks [tunAddress] against live
+  /// adapters, WSL, VPNs, and routing table entries and automatically picks
+  /// another collision-free `/30` if needed before creating WinTUN.
   Map<String, dynamic> build({
     required String hostname,
     required String username,
     required String password,
+    String? tunAddress,
     bool includeTun = true,
   }) {
     final domains = <String>[...apiBypassDomains];
@@ -35,6 +42,9 @@ class SingboxConfigBuilder {
     if (host.isNotEmpty && !domains.contains(host)) {
       domains.add(host);
     }
+    final chosenTun = (tunAddress == null || tunAddress.trim().isEmpty)
+        ? defaultTunAddress
+        : tunAddress.trim();
 
     return <String, dynamic>{
       'log': <String, dynamic>{
@@ -69,9 +79,7 @@ class SingboxConfigBuilder {
               <String, dynamic>{
                 'type': 'tun',
                 'tag': 'tun-in',
-                // Avoid 172.19.0.0/20 (WSL vEthernet) and 172.19.127.x (Speedo),
-                // which already exist on some Windows hosts and make TUN setup fail.
-                'address': <String>['172.26.142.1/30'],
+                'address': <String>[chosenTun],
                 'mtu': 1400,
                 'auto_route': true,
                 'strict_route': true,
@@ -129,12 +137,14 @@ class SingboxConfigBuilder {
     required String hostname,
     required String username,
     required String password,
+    String? tunAddress,
     bool includeTun = true,
   }) =>
       jsonEncode(build(
         hostname: hostname,
         username: username,
         password: password,
+        tunAddress: tunAddress,
         includeTun: includeTun,
       ));
 

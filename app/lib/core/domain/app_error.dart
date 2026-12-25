@@ -21,8 +21,10 @@ enum AppErrorCode {
   probeFailed,
   adminRequired,
   wintunMissing,
+  tunCollision,
   coreUnavailable,
   coreStartFailed,
+  coreExited,
   storageError,
   unknown,
 }

@@ -24,7 +24,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     };
     ref.onDispose(() {
       _disposed = true;
-      controller.onChanged = null;
+      controller.dispose();
     });
     return controller.snapshot;
   }
@@ -39,7 +39,8 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
 
   Future<void> reset() => controller.reset();
 
-  Future<ProbeResult?> probeNow() => controller.probeNow();
+  Future<ProbeResult?> probeNow({bool detailed = true}) =>
+      controller.probeNow(detailed: detailed);
 }
 
 final tunnelProvider = NotifierProvider<TunnelNotifier, TunnelSnapshot>(

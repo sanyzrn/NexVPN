@@ -42,9 +42,17 @@ TunnelEngine createDefaultTunnelEngine(RedactedLogger logger) {
   return AndroidTunnelEngine(logger: logger);
 }
 
-final tunnelEngineProvider = Provider<TunnelEngine>(
-  (ref) => createDefaultTunnelEngine(ref.watch(loggerProvider)),
-);
+final tunnelEngineProvider = Provider<TunnelEngine>((ref) {
+  final engine = createDefaultTunnelEngine(ref.watch(loggerProvider));
+  ref.onDispose(() {
+    if (engine is WindowsTunnelEngine) {
+      engine.dispose();
+    } else if (engine is AndroidTunnelEngine) {
+      engine.dispose();
+    }
+  });
+  return engine;
+});
 
 final appVersionProvider = FutureProvider<String>((ref) async {
   try {

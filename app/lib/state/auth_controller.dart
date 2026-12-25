@@ -8,6 +8,7 @@ import 'tunnel_provider.dart';
 class AuthState {
   const AuthState({
     this.restoring = false,
+    this.restoreFailed = false,
     this.busy = false,
     this.session,
     this.stage,
@@ -17,6 +18,9 @@ class AuthState {
   });
 
   final bool restoring;
+
+  /// True when a stored session exists, but restoring it hit a transient error.
+  final bool restoreFailed;
   final bool busy;
   final AuthSession? session;
 
@@ -31,6 +35,7 @@ class AuthState {
 
   AuthState copyWith({
     bool? restoring,
+    bool? restoreFailed,
     bool? busy,
     AuthSession? session,
     LoginOutcome? stage,
@@ -44,6 +49,7 @@ class AuthState {
   }) {
     return AuthState(
       restoring: restoring ?? this.restoring,
+      restoreFailed: restoreFailed ?? this.restoreFailed,
       busy: busy ?? this.busy,
       session: clearSession ? null : (session ?? this.session),
       stage: clearStage ? null : (stage ?? this.stage),
@@ -84,6 +90,7 @@ class AuthNotifier extends Notifier<AuthState> {
     final provider = ref.read(vpnProviderProvider);
     final store = ref.read(credentialStoreProvider);
     final logger = ref.read(loggerProvider);
+    _set(const AuthState(restoring: true));
     try {
       final hash = await store.readSessionAuthHash();
       if (hash == null) {
@@ -99,13 +106,15 @@ class AuthNotifier extends Notifier<AuthState> {
       _set(AuthState(session: session));
     } on AppError catch (err) {
       if (isSessionFatal(err.code) || err.code == AppErrorCode.invalidCredentials) {
-        await store.clearAll();
+        try {
+          await store.clearAll();
+        } catch (_) {}
         _set(const AuthState());
         return;
       }
-      _set(AuthState(error: err));
+      _set(AuthState(restoreFailed: true, error: err));
     } catch (_) {
-      _set(const AuthState());
+      _set(const AuthState(restoreFailed: true, error: AppError(AppErrorCode.network)));
     }
   }
 
@@ -212,14 +221,24 @@ class AuthNotifier extends Notifier<AuthState> {
   Future<void> signOut() async {
     final session = state.session;
     final provider = ref.read(vpnProviderProvider);
+    final store = ref.read(credentialStoreProvider);
     final logger = ref.read(loggerProvider);
-    await ref.read(tunnelProvider.notifier).reset();
+    try {
+      await ref.read(tunnelProvider.notifier).reset();
+    } catch (_) {
+      logger.warn('tunnel reset failed during sign out');
+    }
     if (session != null) {
       try {
         await provider.logout(session);
       } catch (_) {
         logger.warn('logout cleanup failed');
       }
+    }
+    try {
+      await store.clearAll();
+    } catch (_) {
+      logger.warn('secure storage clear failed');
     }
     _clearPending();
     _set(const AuthState());

@@ -26,6 +26,13 @@ void main() {
         'GET /Session?platform=chrome&client_auth_hash=9f6e1f0f3c0d0e2c6fb0a4f1a8f0a5c4&time=1',
       );
       expect(query, isNot(contains('9f6e1f0f3c0d0e2c6fb0a4f1a8f0a5c4')));
+
+      final proxyCreds = RedactedLogger.redact(
+        '{"proxy_username":"u123","proxy_password":"p456","Authorization":"rawtok"}',
+      );
+      expect(proxyCreds, isNot(contains('u123')));
+      expect(proxyCreds, isNot(contains('p456')));
+      expect(proxyCreds, isNot(contains('rawtok')));
     });
 
     test('keeps normal hostnames readable', () {

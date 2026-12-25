@@ -13,6 +13,16 @@ class ProbeResult {
     required this.ok,
     required this.status,
     this.rttMs,
+    this.totalMs,
+    this.establishMs,
+    this.dnsMs,
+    this.tcpMs,
+    this.proxyTlsMs,
+    this.proxyAuthMs,
+    this.targetTlsMs,
+    this.httpMs,
+    this.warmRttMs,
+    this.rttIsWarm = false,
     this.httpStatus,
     this.error,
     this.target,
@@ -20,7 +30,24 @@ class ProbeResult {
 
   final bool ok;
   final ProbeStatus status;
+
+  /// Meaningful HTTP round-trip latency: warm keep-alive HEAD RTT when
+  /// available, otherwise the first HTTP HEAD response time.
   final int? rttMs;
+
+  /// Full cold probe wall time including setup, target TLS, and first HTTP HEAD.
+  final int? totalMs;
+
+  /// Time spent establishing the proxy tunnel (DNS + TCP + Proxy TLS + CONNECT/Auth).
+  final int? establishMs;
+  final int? dnsMs;
+  final int? tcpMs;
+  final int? proxyTlsMs;
+  final int? proxyAuthMs;
+  final int? targetTlsMs;
+  final int? httpMs;
+  final int? warmRttMs;
+  final bool rttIsWarm;
   final int? httpStatus;
   final String? error;
   final String? target;
@@ -37,6 +64,16 @@ class ProbeResult {
         _ => ProbeStatus.connectFailed,
       },
       rttMs: (json['rtt_ms'] as num?)?.toInt(),
+      totalMs: (json['total_ms'] as num?)?.toInt(),
+      establishMs: (json['establish_ms'] as num?)?.toInt(),
+      dnsMs: (json['dns_ms'] as num?)?.toInt(),
+      tcpMs: (json['tcp_ms'] as num?)?.toInt(),
+      proxyTlsMs: (json['proxy_tls_ms'] as num?)?.toInt(),
+      proxyAuthMs: (json['proxy_auth_ms'] as num?)?.toInt(),
+      targetTlsMs: (json['target_tls_ms'] as num?)?.toInt(),
+      httpMs: (json['http_ms'] as num?)?.toInt(),
+      warmRttMs: (json['warm_rtt_ms'] as num?)?.toInt(),
+      rttIsWarm: json['rtt_is_warm'] == true,
       httpStatus: (json['http_status'] as num?)?.toInt(),
       error: json['error']?.toString(),
       target: json['target']?.toString(),
@@ -49,11 +86,20 @@ class ProbeResult {
 
 /// Event emitted by the tunnel engine (status changes, errors, logs).
 class EngineEvent {
-  const EngineEvent({required this.kind, this.state, this.error, this.message});
+  const EngineEvent({
+    required this.kind,
+    this.state,
+    this.tunAddress,
+    this.replaced = false,
+    this.error,
+    this.message,
+  });
 
   /// One of: status, error, probe, log.
   final String kind;
   final String? state;
+  final String? tunAddress;
+  final bool replaced;
   final AppError? error;
   final String? message;
 }
@@ -70,7 +116,13 @@ abstract class TunnelEngine {
   Future<void> stop();
 
   /// Verifies real connectivity through the active "proxy" outbound.
-  Future<ProbeResult> probe({String targetHost, int timeoutMs});
+  /// When [detailed] is true, measures individual DNS, TCP, TLS, proxy auth,
+  /// target TLS, HTTP, and warm RTT phases.
+  Future<ProbeResult> probe({
+    String targetHost,
+    int timeoutMs,
+    bool detailed = false,
+  });
 
   /// Whether the engine can run on this device.
   Future<bool> isAvailable();

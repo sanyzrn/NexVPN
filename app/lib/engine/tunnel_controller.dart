@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../core/config/singbox_config_builder.dart';
 import '../core/domain/app_error.dart';
 import '../core/domain/connection_state.dart';
@@ -13,6 +15,7 @@ class TunnelSnapshot {
     required this.state,
     this.node,
     this.activeHost,
+    this.tunAddress,
     this.probe,
     this.error,
   });
@@ -20,6 +23,7 @@ class TunnelSnapshot {
   final TunnelState state;
   final ServerNode? node;
   final String? activeHost;
+  final String? tunAddress;
   final ProbeResult? probe;
   final AppError? error;
 
@@ -33,7 +37,7 @@ class TunnelSnapshot {
 
 /// Finite state machine for the tunnel:
 /// disconnected -> connecting -> connected -> switching -> disconnecting,
-/// with an error state on failure.
+/// with an error state on failure or unexpected core termination.
 ///
 /// The controller only reports `connected` after the platform tunnel started
 /// and a real probe through the `proxy` outbound succeeded. On HTTP 407 it
@@ -50,7 +54,9 @@ class TunnelController {
         _engine = engine,
         _store = store,
         _configBuilder = configBuilder ?? SingboxConfigBuilder(),
-        _logger = logger;
+        _logger = logger {
+    _eventSub = _engine.events.listen(_onEngineEvent);
+  }
 
   final VpnProvider _provider;
   final TunnelEngine _engine;
@@ -58,17 +64,23 @@ class TunnelController {
   final SingboxConfigBuilder _configBuilder;
   final RedactedLogger? _logger;
 
+  StreamSubscription<EngineEvent>? _eventSub;
   void Function()? onChanged;
 
   TunnelState _state = TunnelState.disconnected;
   ServerNode? _node;
   String? _activeHost;
+  String? _tunAddress;
   ProbeResult? _probe;
   AppError? _error;
+
+  int _opGen = 0;
+  bool _intentionalStop = false;
 
   TunnelState get state => _state;
   ServerNode? get node => _node;
   String? get activeHost => _activeHost;
+  String? get tunAddress => _tunAddress;
   ProbeResult? get probe => _probe;
   AppError? get error => _error;
   bool get isBusy =>
@@ -80,11 +92,40 @@ class TunnelController {
         state: _state,
         node: _node,
         activeHost: _activeHost,
+        tunAddress: _tunAddress,
         probe: _probe,
         error: _error,
       );
 
   void _notify() => onChanged?.call();
+
+  void _onEngineEvent(EngineEvent event) {
+    if (event.kind == 'status') {
+      final addr = event.tunAddress;
+      if (addr != null && addr.isNotEmpty && event.state != 'stopped') {
+        _tunAddress = addr;
+        _notify();
+      }
+      if (event.state == 'stopped' && !_intentionalStop && _state == TunnelState.connected) {
+        _logger?.error('core terminated unexpectedly while connected');
+        _opGen++;
+        _activeHost = null;
+        _tunAddress = null;
+        _probe = null;
+        _error = const AppError(AppErrorCode.coreExited, detail: 'core exited unexpectedly');
+        _state = TunnelState.error;
+        _notify();
+      }
+    } else if (event.kind == 'error' && !_intentionalStop && _state == TunnelState.connected) {
+      _logger?.error('runtime core error: ${event.error?.code.name ?? 'unknown'}');
+      _opGen++;
+      _activeHost = null;
+      _tunAddress = null;
+      _error = event.error ?? AppError(AppErrorCode.coreExited, detail: event.message);
+      _state = TunnelState.error;
+      _notify();
+    }
+  }
 
   Future<void> connect({
     required AuthSession session,
@@ -92,7 +133,9 @@ class TunnelController {
     List<ServerNode> siblings = const <ServerNode>[],
   }) async {
     if (isBusy) return;
+    final gen = ++_opGen;
     await _establish(
+      gen: gen,
       session: session,
       node: node,
       siblings: siblings,
@@ -108,6 +151,7 @@ class TunnelController {
       connect(session: session, node: node, siblings: siblings);
 
   Future<void> _establish({
+    required int gen,
     required AuthSession session,
     required ServerNode node,
     required List<ServerNode> siblings,
@@ -123,6 +167,7 @@ class TunnelController {
     _error = null;
     _probe = null;
     _activeHost = null;
+    _tunAddress = null;
     _node = node;
     _notify();
 
@@ -130,26 +175,36 @@ class TunnelController {
     try {
       credentials = await _loadCredentials(session, forceRefresh: false);
     } on AppError catch (err) {
+      if (gen != _opGen) return;
       await _safeStop();
       _fail(err);
       return;
     }
+    if (gen != _opGen) return;
 
     AppError? lastError;
     for (final candidate in candidates) {
+      if (gen != _opGen) return;
       _node = candidate;
       _notify();
       var refreshed = false;
       while (true) {
+        if (gen != _opGen) return;
         try {
-          await _startAndProbe(candidate, credentials);
+          await _startAndProbe(gen, candidate, credentials);
+          if (gen != _opGen) return;
           _activeHost = candidate.hostname;
           _state = TunnelState.connected;
           _error = null;
-          _logger?.info('connected host=${candidate.hostname} rtt=${_probe?.rttMs}ms');
+          _logger?.info(
+            'connected host=${candidate.hostname} '
+            'rtt=${_probe?.rttMs}ms warm=${_probe?.rttIsWarm == true} '
+            'total=${_probe?.totalMs ?? _probe?.rttMs}ms',
+          );
           _notify();
           return;
         } on AppError catch (err) {
+          if (gen != _opGen) return;
           if (err.code == AppErrorCode.proxyAuthRequired) {
             if (!refreshed) {
               refreshed = true;
@@ -157,6 +212,7 @@ class TunnelController {
               try {
                 credentials = await _loadCredentials(session, forceRefresh: true);
               } on AppError catch (refreshErr) {
+                if (gen != _opGen) return;
                 await _safeStop();
                 _fail(refreshErr);
                 return;
@@ -183,6 +239,7 @@ class TunnelController {
       }
     }
 
+    if (gen != _opGen) return;
     await _safeStop();
     _fail(lastError ?? const AppError(AppErrorCode.coreStartFailed));
   }
@@ -198,7 +255,11 @@ class TunnelController {
     return _provider.fetchProxyCredentials(session);
   }
 
-  Future<void> _startAndProbe(ServerNode node, ProxyCredentials credentials) async {
+  Future<void> _startAndProbe(
+    int gen,
+    ServerNode node,
+    ProxyCredentials credentials,
+  ) async {
     final configJson = _configBuilder.buildJson(
       hostname: node.hostname,
       username: credentials.username,
@@ -210,11 +271,22 @@ class TunnelController {
       password: credentials.password,
     );
     _logger?.info('starting core for host=${node.hostname}');
-    await _engine.start(configJson, probeConfigJson: probeConfigJson);
+    _intentionalStop = true;
+    try {
+      await _engine.start(configJson, probeConfigJson: probeConfigJson);
+    } finally {
+      _intentionalStop = false;
+    }
+    if (gen != _opGen) {
+      await _safeStop();
+      return;
+    }
     final result = await _engine.probe(
       targetHost: SingboxConfigBuilder.defaultProbeTarget,
       timeoutMs: 8000,
+      detailed: false,
     );
+    if (gen != _opGen) return;
     _probe = result;
     _notify();
     if (result.ok) return;
@@ -240,14 +312,23 @@ class TunnelController {
       error.code == AppErrorCode.probeFailed ||
       error.code == AppErrorCode.tlsError;
 
-  /// Manual re-check while connected. A failed probe tears the tunnel down
-  /// and moves to the error state instead of claiming a dead tunnel is up.
+  /// Manual re-check while connected. When [detailed] is true, runs the
+  /// full per-phase timing breakdown (DNS, TCP, proxy TLS, auth, target TLS,
+  /// HTTP, warm RTT). A failed probe tears the tunnel down and moves to the
+  /// error state instead of claiming a dead tunnel is up.
   Future<ProbeResult?> probeNow({
     String targetHost = SingboxConfigBuilder.defaultProbeTarget,
-    int timeoutMs = 8000,
+    int timeoutMs = 10000,
+    bool detailed = true,
   }) async {
     if (_state != TunnelState.connected) return null;
-    final result = await _engine.probe(targetHost: targetHost, timeoutMs: timeoutMs);
+    final gen = _opGen;
+    final result = await _engine.probe(
+      targetHost: targetHost,
+      timeoutMs: timeoutMs,
+      detailed: detailed,
+    );
+    if (gen != _opGen || _state != TunnelState.connected) return null;
     _probe = result;
     if (result.ok) {
       _notify();
@@ -256,6 +337,7 @@ class TunnelController {
     _logger?.warn('manual probe failed (${result.status.name}); stopping tunnel');
     await _safeStop();
     _activeHost = null;
+    _tunAddress = null;
     _error = _probeToError(result);
     _state = TunnelState.error;
     _notify();
@@ -264,11 +346,13 @@ class TunnelController {
 
   Future<void> disconnect() async {
     if (_state == TunnelState.disconnected || _state == TunnelState.disconnecting) return;
+    _opGen++;
     _state = TunnelState.disconnecting;
     _notify();
     await _safeStop();
     _state = TunnelState.disconnected;
     _activeHost = null;
+    _tunAddress = null;
     _probe = null;
     _error = null;
     _notify();
@@ -276,20 +360,25 @@ class TunnelController {
 
   /// Stops the tunnel and resets state to disconnected (used on sign out).
   Future<void> reset() async {
+    _opGen++;
     await _safeStop();
     _state = TunnelState.disconnected;
     _node = null;
     _activeHost = null;
+    _tunAddress = null;
     _probe = null;
     _error = null;
     _notify();
   }
 
   Future<void> _safeStop() async {
+    _intentionalStop = true;
     try {
       await _engine.stop();
     } catch (_) {
       // Stop failures must not mask the original error.
+    } finally {
+      _intentionalStop = false;
     }
   }
 
@@ -298,6 +387,13 @@ class TunnelController {
     _state = TunnelState.error;
     _error = error;
     _activeHost = null;
+    _tunAddress = null;
     _notify();
+  }
+
+  void dispose() {
+    unawaited(_eventSub?.cancel());
+    _eventSub = null;
+    onChanged = null;
   }
 }

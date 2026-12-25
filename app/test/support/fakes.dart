@@ -155,8 +155,14 @@ class FakeTunnelEngine implements TunnelEngine {
     stops++;
   }
 
+  void emitEvent(EngineEvent event) => _events.add(event);
+
   @override
-  Future<ProbeResult> probe({String targetHost = 'cp.cloudflare.com', int timeoutMs = 8000}) async {
+  Future<ProbeResult> probe({
+    String targetHost = 'cp.cloudflare.com',
+    int timeoutMs = 8000,
+    bool detailed = false,
+  }) async {
     probeCalls++;
     if (probeResults.isEmpty) {
       return const ProbeResult(ok: true, status: ProbeStatus.ok, rttMs: 42, target: 'cp.cloudflare.com:443');
