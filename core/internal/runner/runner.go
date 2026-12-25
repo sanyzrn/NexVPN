@@ -100,30 +100,45 @@ func parseConfig(ctx context.Context, configJSON string) (option.Options, error)
 }
 
 func extractProxySpec(options option.Options) *proxySpec {
+	// Prefer exact "proxy" HTTP outbound; when "proxy" is a urltest group over
+	// sibling hosts, inspect its first HTTP member ("ws-1", etc.).
+	var firstHTTP *option.HTTPOutboundOptions
 	for _, ob := range options.Outbounds {
-		if ob.Tag != "proxy" || ob.Type != C.TypeHTTP {
+		if ob.Type != C.TypeHTTP {
 			continue
 		}
 		httpOpts, ok := ob.Options.(*option.HTTPOutboundOptions)
 		if !ok || httpOpts == nil {
 			continue
 		}
-		tlsOpts := common.PtrValueOrDefault(httpOpts.TLS)
-		serverName := tlsOpts.ServerName
-		if serverName == "" {
-			serverName = httpOpts.Server
+		if ob.Tag == "proxy" {
+			return specFromHTTP(httpOpts)
 		}
-		return &proxySpec{
-			server:     httpOpts.Server,
-			serverPort: httpOpts.ServerPort,
-			username:   httpOpts.Username,
-			password:   httpOpts.Password,
-			tlsEnabled: tlsOpts.Enabled,
-			serverName: serverName,
-			insecure:   tlsOpts.Insecure,
+		if firstHTTP == nil {
+			firstHTTP = httpOpts
 		}
 	}
+	if firstHTTP != nil {
+		return specFromHTTP(firstHTTP)
+	}
 	return nil
+}
+
+func specFromHTTP(httpOpts *option.HTTPOutboundOptions) *proxySpec {
+	tlsOpts := common.PtrValueOrDefault(httpOpts.TLS)
+	serverName := tlsOpts.ServerName
+	if serverName == "" {
+		serverName = httpOpts.Server
+	}
+	return &proxySpec{
+		server:     httpOpts.Server,
+		serverPort: httpOpts.ServerPort,
+		username:   httpOpts.Username,
+		password:   httpOpts.Password,
+		tlsEnabled: tlsOpts.Enabled,
+		serverName: serverName,
+		insecure:   tlsOpts.Insecure,
+	}
 }
 
 // ValidateConfig parses and constructs the sing-box instance without starting
@@ -158,6 +173,13 @@ func NewRunner() *Runner {
 
 // Start validates and starts the sing-box instance for the given config.
 func (r *Runner) Start(configJSON string) error {
+	return r.StartWithContext(baseContext(), configJSON)
+}
+
+// StartWithContext validates and starts the sing-box instance using a caller
+// context (for example, carrying an Android adapter.PlatformInterface).
+// Config parsing and proxy credentials remain strictly in memory.
+func (r *Runner) StartWithContext(parentCtx context.Context, configJSON string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -165,13 +187,15 @@ func (r *Runner) Start(configJSON string) error {
 		r.stopLocked()
 	}
 
-	ctx := baseContext()
-	options, err := parseConfig(ctx, configJSON)
+	if parentCtx == nil {
+		parentCtx = baseContext()
+	}
+	options, err := parseConfig(parentCtx, configJSON)
 	if err != nil {
 		return fmt.Errorf("decode config: %w", err)
 	}
 	spec := extractProxySpec(options)
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(parentCtx)
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
 		cancel()
@@ -187,6 +211,27 @@ func (r *Runner) Start(configJSON string) error {
 	r.instance = instance
 	r.spec = spec
 	return nil
+}
+
+// ResetNetwork asks the active sing-box instance to reset network sockets and
+// re-evaluate interfaces after a connectivity change.
+func (r *Runner) ResetNetwork() {
+	r.mu.Lock()
+	instance := r.instance
+	r.mu.Unlock()
+	if instance != nil {
+		instance.Network().ResetNetwork(context.Background())
+	}
+}
+
+// NewContext exposes the trimmed sing-box registry context for platform
+// wrappers (such as Android VpnService).
+func NewContext(parent context.Context) context.Context {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx := filemanager.WithDefault(parent, "", "", os.Getuid(), os.Getgid())
+	return registryContext(ctx)
 }
 
 // Stop closes the instance, clears in-memory proxy credentials, and releases the tunnel.
@@ -257,6 +302,37 @@ func (r *Runner) ProbeProxy(parent context.Context, targetHost string, timeout t
 		timeout = 8 * time.Second
 	}
 	targetAddr, host := normalizeTarget(targetHost)
+	runCtx, _, _ := r.snapshot()
+	if runCtx == nil {
+		return ProbeResult{Status: ProbeConnectFailed, Target: targetAddr, Error: "core is not running"}
+	}
+	// Bounded retry (max 1 extra attempt) only on transient transport failures.
+	// Never retry 407 auth failures or TLS certificate validation errors.
+	const maxAttempts = 2
+	var result ProbeResult
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			if deadline, ok := parent.Deadline(); ok && time.Until(deadline) < 1500*time.Millisecond {
+				break
+			}
+			select {
+			case <-time.After(250 * time.Millisecond):
+			case <-parent.Done():
+				return result
+			}
+		}
+		result = r.probeProxyOnce(parent, targetAddr, host, timeout)
+		if result.OK || result.Status == ProbeProxyAuthRequired || result.Status == ProbeTLSError {
+			return result
+		}
+		if runCtx.Err() != nil {
+			return result
+		}
+	}
+	return result
+}
+
+func (r *Runner) probeProxyOnce(parent context.Context, targetAddr, host string, timeout time.Duration) ProbeResult {
 	result := ProbeResult{Status: ProbeConnectFailed, Target: targetAddr}
 
 	runCtx, instance, _ := r.snapshot()

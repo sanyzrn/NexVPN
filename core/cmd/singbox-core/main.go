@@ -1,19 +1,18 @@
 // Command singbox-core is the Windows standalone NexVPN core.
 //
-// Protocol (line based, stdin/stdout):
-//  1. The first line on stdin is the sing-box JSON config (in memory only).
-//  2. Each following line is a command:
-//     - "probe [host] [timeoutMs]"
-//     - "probe_diag [host] [timeoutMs]"
-//     - "stop" | "quit"
-//  3. stdin EOF triggers a clean teardown.
+// Modes:
+//   - Unelevated (default): launches an elevated child via UAC ("runas")
+//     connected over an ACL-protected per-session Named Pipe and relays
+//     stdin/stdout in memory (zero credentials on disk or CLI args).
+//   - Elevated (direct or --pipe <name>): runs the trimmed sing-box core.
+//   - --precheck: validates proxy reachability & auth with NO TUN inbound and
+//     NO elevation required (avoids UAC prompts and route edits on bad creds).
 //
-// Every event on stdout is one JSON object per line:
-//
-//	{"event":"status","state":"tun_selected","tun_address":"172.26.142.1/30"}
-//	{"event":"status","state":"running","tun_address":"172.26.142.1/30"}
-//	{"event":"probe", ...ProbeResult}
-//	{"event":"error","code":"...","message":"..."}
+// Protocol (line based, stdin/stdout or Named Pipe):
+//  1. First line: sing-box JSON config (in memory only).
+//  2. Following lines: "probe [host] [timeoutMs]", "probe_diag [host] [timeoutMs]",
+//     "stop" | "quit".
+//  3. EOF triggers clean teardown and DNS cache flush.
 package main
 
 import (
@@ -21,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -44,8 +44,8 @@ type event struct {
 }
 
 var (
-	outMu  sync.Mutex
-	stdout = bufio.NewWriter(os.Stdout)
+	outMu   sync.Mutex
+	outSink io.Writer = os.Stdout
 )
 
 func emit(e event) {
@@ -55,9 +55,8 @@ func emit(e event) {
 	if err != nil {
 		return
 	}
-	_, _ = stdout.Write(data)
-	_ = stdout.WriteByte('\n')
-	_ = stdout.Flush()
+	data = append(data, '\n')
+	_, _ = outSink.Write(data)
 }
 
 func fail(code, message string) {
@@ -103,6 +102,12 @@ func readConfigLine(reader *bufio.Reader) (string, error) {
 }
 
 func startWithCollisionRetry(r *runner.Runner, configJSON string) (*tunaddr.Selection, error) {
+	// Pre-resolve proxy hostnames to IPv4 (keeping TLS server_name strict) so
+	// outbound dials never stall on cold DoH lookups.
+	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	bootstrapped, _ := runner.ResolveProxyHosts(resolveCtx, configJSON, 4*time.Second)
+	resolveCancel()
+
 	occupied, _ := tunaddr.CollectHostPrefixes()
 	var excluded []netip.Prefix
 	var lastErr error
@@ -110,7 +115,7 @@ func startWithCollisionRetry(r *runner.Runner, configJSON string) (*tunaddr.Sele
 
 	const maxAttempts = 5
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		effective, sel, err := tunaddr.RewriteTunConfig(configJSON, occupied, excluded)
+		effective, sel, err := tunaddr.RewriteTunConfig(bootstrapped, occupied, excluded)
 		if err != nil {
 			return nil, err
 		}
@@ -141,19 +146,83 @@ func startWithCollisionRetry(r *runner.Runner, configJSON string) (*tunaddr.Sele
 	return lastSel, lastErr
 }
 
-func main() {
-	if !isElevated() {
-		if err := relaunchElevated(); err != nil {
-			fail("admin_required", "singbox-core requires Administrator rights to create the WinTUN interface: "+err.Error())
-			os.Exit(2)
-		}
-		return
-	}
-
-	reader := bufio.NewReaderSize(os.Stdin, 1024*1024)
+func runPrecheck(in io.Reader) int {
+	reader := bufio.NewReaderSize(in, 1024*1024)
 	configJSON, err := readConfigLine(reader)
 	if err != nil {
 		fail("config_missing", "no config received on stdin: "+err.Error())
+		return 2
+	}
+	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	bootstrapped, _ := runner.ResolveProxyHosts(resolveCtx, configJSON, 4*time.Second)
+	resolveCancel()
+	if err := runner.ValidateConfig(bootstrapped); err != nil {
+		fail("config_invalid", err.Error())
+		return 2
+	}
+	r := runner.NewRunner()
+	if err := r.Start(bootstrapped); err != nil {
+		fail(classifyStartError(err), err.Error())
+		return 1
+	}
+	defer r.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+	defer cancel()
+	res := r.ProbeProxy(ctx, runner.DefaultProbeTarget, 8*time.Second)
+	emit(event{Event: "probe", Probe: &res})
+	if !res.OK {
+		return 1
+	}
+	return 0
+}
+
+func parseArgs() (precheck bool, pipeName string) {
+	args := os.Args[1:]
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--precheck":
+			precheck = true
+		case "--pipe":
+			if i+1 < len(args) {
+				pipeName = args[i+1]
+				i++
+			}
+		}
+	}
+	return precheck, pipeName
+}
+
+func main() {
+	precheck, pipeName := parseArgs()
+	if precheck {
+		os.Exit(runPrecheck(os.Stdin))
+	}
+
+	var in io.Reader = os.Stdin
+	if pipeName != "" {
+		pipe, err := openPipeClient(pipeName)
+		if err != nil {
+			os.Exit(2)
+		}
+		defer pipe.Close()
+		in = pipe
+		outMu.Lock()
+		outSink = pipe
+		outMu.Unlock()
+	}
+
+	if !isElevated() {
+		if pipeName != "" {
+			fail("admin_required", "elevated pipe child does not have Administrator rights")
+			os.Exit(2)
+		}
+		os.Exit(launchElevatedRelay())
+	}
+
+	reader := bufio.NewReaderSize(in, 1024*1024)
+	configJSON, err := readConfigLine(reader)
+	if err != nil {
+		fail("config_missing", "no config received: "+err.Error())
 		os.Exit(2)
 	}
 
@@ -173,8 +242,10 @@ func main() {
 		tunAddr = sel.Selected
 	}
 	emit(event{Event: "status", State: "running", TunAddress: tunAddr, Replaced: sel != nil && sel.Replaced})
+	// Evict any pre-tunnel poisoned/sinkhole DNS entries (e.g. 10.10.34.36).
+	flushDNSCache()
 
-	// Teardown serialized on stopCh so command, stdin EOF, and signals never race.
+	// Teardown serialized on stopCh so command, EOF, and signals never race.
 	stopCh := make(chan string, 4)
 	var stopOnce sync.Once
 	requestStop := func(reason string) {
@@ -209,6 +280,7 @@ func main() {
 	reason := <-stopCh
 	emit(event{Event: "status", State: "stopping", Message: reason})
 	_ = r.Stop()
+	flushDNSCache()
 	emit(event{Event: "status", State: "stopped"})
 }
 
@@ -232,7 +304,7 @@ func handleCommand(r *runner.Runner, line string) bool {
 				timeout = ms
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), timeout+2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout+6*time.Second)
 		var result runner.ProbeResult
 		if fields[0] == "probe_diag" {
 			result = r.ProbeProxyDetailed(ctx, target, timeout)

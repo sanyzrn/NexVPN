@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"testing"
 	"time"
@@ -301,6 +302,100 @@ func TestProbeProxyTimeout(t *testing.T) {
 	if result.OK || result.Status != ProbeConnectFailed && result.Status != ProbeTimeout {
 		t.Fatalf("expected connect failure, got %+v", result)
 	}
+}
+
+func TestValidateFakeIPAndURLTestConfig(t *testing.T) {
+	cfg := `{
+  "log": {"level": "warn", "timestamp": true},
+  "dns": {
+    "servers": [
+      {"tag": "remote-dns", "type": "https", "server": "1.1.1.1", "detour": "proxy"},
+      {"tag": "fake-dns", "type": "fakeip", "inet4_range": "198.18.0.0/15"},
+      {"tag": "bootstrap-dns", "type": "local"}
+    ],
+    "rules": [
+      {"query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR"},
+      {"domain": ["api.windscribe.com", "assets.windscribe.com", "api.totallyacdn.com", "assets.totallyacdn.com", "msftncsi.com", "dns.msftncsi.com", "msftconnecttest.com", "www.msftconnecttest.com"], "server": "remote-dns"},
+      {"query_type": ["A"], "server": "fake-dns", "rewrite_ttl": 60}
+    ],
+    "final": "remote-dns",
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    {"type": "tun", "tag": "tun-in", "address": ["172.26.142.1/30", "fdfe:dcba:9876::1/126"], "mtu": 1400, "auto_route": true, "strict_route": true, "stack": "gvisor"}
+  ],
+  "outbounds": [
+    {"type": "http", "tag": "ws-1", "server": "192.0.2.1", "server_port": 443, "username": "u", "password": "p", "connect_timeout": "8s", "domain_resolver": "bootstrap-dns",
+     "tls": {"enabled": true, "server_name": "a.example.com", "insecure": false}},
+    {"type": "http", "tag": "ws-2", "server": "192.0.2.2", "server_port": 443, "username": "u", "password": "p", "connect_timeout": "8s", "domain_resolver": "bootstrap-dns",
+     "tls": {"enabled": true, "server_name": "b.example.com", "insecure": false}},
+    {"type": "urltest", "tag": "proxy", "outbounds": ["ws-1", "ws-2"], "url": "https://cp.cloudflare.com/generate_204", "interval": "1m", "tolerance": 150, "interrupt_exist_connections": true},
+    {"type": "direct", "tag": "direct"}
+  ],
+  "route": {
+    "rules": [
+      {"action": "sniff"},
+      {"protocol": "dns", "action": "hijack-dns"},
+      {"port": 53, "action": "hijack-dns"},
+      {"network": "udp", "action": "reject"},
+      {"ip_is_private": true, "outbound": "direct"}
+    ],
+    "final": "proxy",
+    "auto_detect_interface": true,
+    "default_domain_resolver": "bootstrap-dns"
+  }
+}`
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatalf("expected FakeIP + URLTest config to validate, got: %v", err)
+	}
+}
+
+func TestResolveProxyHostsPreservesTLSServerNameAndUsesCache(t *testing.T) {
+	prevLookup := lookupIPv4
+	defer func() { lookupIPv4 = prevLookup }()
+
+	// Simulate ISP/VPN returning a fake-IP address when a real cached IP exists.
+	lookupIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("198.18.0.46")}, nil
+	}
+	RememberProxyIP("cached.invalid", "203.0.113.10")
+	cfg := `{"outbounds":[{"type":"http","tag":"proxy","server":"cached.invalid","server_port":443,"username":"u","password":"p","domain_resolver":"local-dns","tls":{"enabled":true,"server_name":"cached.invalid"}}]}`
+	updated, resolved := ResolveProxyHosts(context.Background(), cfg, 300*time.Millisecond)
+	if resolved["cached.invalid"] != "203.0.113.10" {
+		t.Fatalf("expected cached real IPv4 over fake-IP, got %+v", resolved)
+	}
+	if updated == cfg {
+		t.Fatal("expected config to be rewritten with literal IPv4")
+	}
+	// TLS server_name must stay pinned to the hostname.
+	if !contains(updated, `"server":"203.0.113.10"`) || !contains(updated, `"server_name":"cached.invalid"`) {
+		t.Fatalf("unexpected rewritten config: %s", updated)
+	}
+	if contains(updated, `"domain_resolver"`) {
+		t.Fatalf("expected domain_resolver removed for literal IP: %s", updated)
+	}
+
+	// Simulate DNS lookup succeeding with both fake-IP and real IPv4 -> prefers real.
+	lookupIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("198.18.0.99"), netip.MustParseAddr("192.0.2.55")}, nil
+	}
+	_, resolved2 := ResolveProxyHosts(context.Background(), cfg, 300*time.Millisecond)
+	if resolved2["cached.invalid"] != "192.0.2.55" {
+		t.Fatalf("expected real IPv4 preferred over fake-IP, got %+v", resolved2)
+	}
+}
+
+func contains(s, sub string) bool {
+	return len(sub) > 0 && len(s) >= len(sub) && indexOf(s, sub) >= 0
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
 }
 
 func TestMain(m *testing.M) {
