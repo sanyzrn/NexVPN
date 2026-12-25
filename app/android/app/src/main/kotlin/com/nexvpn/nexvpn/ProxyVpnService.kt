@@ -146,7 +146,7 @@ class ProxyVpnService : VpnService(), PlatformBridge {
         return builder
             .setContentTitle("NexVPN")
             .setContentText("Tunnel is active")
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.ic_nexvpn_notification)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .build()

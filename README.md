@@ -1,5 +1,7 @@
 # NexVPN
 
+<img src="app/assets/icons/nexvpn_mark.png" width="112" alt="NexVPN ribbon logo">
+
 Independent VPN client for Windows and Android (Flutter UI + trimmed
 `SagerNet/sing-box` Go core). Version 1 implements only the **Windscribe
 HTTPS Proxy** mode (the HTTPS `CONNECT` proxy used by the official
@@ -7,6 +9,18 @@ Windscribe browser extension).
 
 > Unofficial project. Not affiliated with Windscribe or SagerNet.
 > Licensed under GPL-3.0-or-later. See `THIRD_PARTY_NOTICES.md`.
+
+## Visual identity
+
+The ribbon artwork is shared across the in-app header, Windows application/installer
+and tray, Android legacy/adaptive/themed launcher icons, Android splash and the
+monochrome VPN notification icon. Brand colours sampled from the artwork are
+gold `#FDC525`, amber `#FBB723`, orange `#F69021`, vermilion `#E94622`,
+red `#CA1520` and deep red `#9A1221`. Light-mode controls use a darker
+orange for contrast; green is reserved for positive connection/health indicators.
+The checked-in raster and ICO assets can be regenerated from
+`app/assets/icons/nexvpn_mark.svg` with `python scripts/generate_brand_assets.py`
+(Inkscape and Pillow required). The HTML reference carries the same brand.
 
 ## Layout
 

@@ -27,6 +27,8 @@ PrivilegesRequired=admin
 CloseApplications=yes
 RestartApplications=no
 WizardStyle=modern
+SetupIconFile=..\..\app\windows\runner\resources\app_icon.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

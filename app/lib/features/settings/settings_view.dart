@@ -10,6 +10,7 @@ import '../../state/providers.dart';
 import '../../state/settings_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
+import '../../widgets/window_chrome.dart';
 import '../auth/account_panel.dart';
 
 class SettingsView extends ConsumerStatefulWidget {
@@ -169,9 +170,20 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                l.versionLabel(versionText),
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
+              Row(
+                children: [
+                  const NexBrandMark(size: 36),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(l.appTitle, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c.text)),
+                        Text(l.versionLabel(versionText), style: TextStyle(fontSize: 11, color: c.textSecondary)),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 4),
               Text(l.licenseLabel, style: TextStyle(fontSize: 11.5, color: c.textSecondary)),

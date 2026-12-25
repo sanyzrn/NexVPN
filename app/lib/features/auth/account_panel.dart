@@ -120,8 +120,8 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
               ),
               StatusBadge(
                 text: session.isActive ? l.accountStatusActive : l.accountStatusExpired,
-                foreground: session.isActive ? c.accent : c.warn,
-                background: session.isActive ? c.accentDim : c.warnDim,
+                foreground: session.isActive ? c.success : c.warn,
+                background: session.isActive ? c.successDim : c.warnDim,
               ),
             ],
           ),

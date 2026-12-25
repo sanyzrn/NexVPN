@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIBS="$ROOT/app/android/app/libs"
 
 if [ ! -f "$LIBS/nexvpn-core.aar" ]; then
-    "$ROOT/scripts/build_core_android.sh"
+    bash "$ROOT/scripts/build_core_android.sh"
 fi
 
 cd "$ROOT/app"

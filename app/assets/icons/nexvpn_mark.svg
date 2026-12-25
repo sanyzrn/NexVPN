@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="112 112 1824 1824" role="img" aria-label="NexVPN ribbon mark">
+  <!-- Vector production redraw of the supplied emblem; no background or cast shadow. -->
+  <defs>
+    <linearGradient id="leftTop" gradientUnits="userSpaceOnUse" x1="300" y1="440" x2="1020" y2="760">
+      <stop stop-color="#FDC525"/><stop offset=".43" stop-color="#F69021"/><stop offset=".75" stop-color="#E94622"/><stop offset="1" stop-color="#CA1520"/>
+    </linearGradient>
+    <linearGradient id="rearSide" gradientUnits="userSpaceOnUse" x1="777" y1="500" x2="1100" y2="1130">
+      <stop stop-color="#D71B20"/><stop offset="1" stop-color="#841021"/>
+    </linearGradient>
+    <linearGradient id="innerRight" gradientUnits="userSpaceOnUse" x1="1280" y1="570" x2="920" y2="1110">
+      <stop stop-color="#CA1520"/><stop offset=".42" stop-color="#F05A20"/><stop offset=".83" stop-color="#FBB723"/><stop offset="1" stop-color="#FDC525"/>
+    </linearGradient>
+    <linearGradient id="outerRight" gradientUnits="userSpaceOnUse" x1="1525" y1="400" x2="1116" y2="1420">
+      <stop stop-color="#FDC525"/><stop offset=".24" stop-color="#FBB723"/><stop offset=".56" stop-color="#F69021"/><stop offset="1" stop-color="#DF1B22"/>
+    </linearGradient>
+    <linearGradient id="rightSide" gradientUnits="userSpaceOnUse" x1="1780" y1="545" x2="1160" y2="1550">
+      <stop stop-color="#E3131D"/><stop offset=".45" stop-color="#CA1520"/><stop offset="1" stop-color="#8A1020"/>
+    </linearGradient>
+    <linearGradient id="leftFace" gradientUnits="userSpaceOnUse" x1="350" y1="510" x2="935" y2="1630">
+      <stop stop-color="#F05220"/><stop offset=".5" stop-color="#DF3821"/><stop offset="1" stop-color="#D41420"/>
+    </linearGradient>
+    <linearGradient id="leftInner" gradientUnits="userSpaceOnUse" x1="561" y1="680" x2="1122" y2="1670">
+      <stop stop-color="#CA1520"/><stop offset=".36" stop-color="#F04B20"/><stop offset=".73" stop-color="#F69021"/><stop offset="1" stop-color="#FDC525"/>
+    </linearGradient>
+    <linearGradient id="bevel" gradientUnits="userSpaceOnUse" x1="340" y1="450" x2="1120" y2="1600">
+      <stop stop-color="#FCDA7B"/><stop offset=".26" stop-color="#FBB723" stop-opacity=".32"/><stop offset=".75" stop-color="#FCDA7B"/><stop offset="1" stop-color="#FBB723" stop-opacity=".55"/>
+    </linearGradient>
+  </defs>
+  <!-- Rear left ribbon -->
+  <path fill="url(#leftTop)" d="M295 362H814L1196 1054 1098 1235 709 522H207Z"/>
+  <path fill="url(#rearSide)" d="M980 663 1196 1054 1098 1235 890 847Z"/>
+  <!-- Inner, ascending right ribbon -->
+  <path fill="url(#innerRight)" d="M1145 522H1490L1403 681H1254L949 1235 851 1053Z"/>
+  <path fill="#981221" opacity=".6" d="M1411 522H1490L1403 681H1337Z"/>
+  <path fill="#FCDA7B" opacity=".48" d="M1145 522 851 1053 861 1071 1158 522Z"/>
+  <!-- Right outer face / red bevel -->
+  <path fill="url(#rightSide)" d="M1753 362 1841 522 1198 1686 1110 1527Z"/>
+  <path fill="url(#outerRight)" d="M1233 362H1753L1110 1527 1023 1366 1490 522H1145Z"/>
+  <path fill="#FCDA7B" opacity=".58" d="M1753 362 1740 385 1099 1506 1110 1527Z"/>
+  <!-- Foreground left face crossing over both ribbons -->
+  <path fill="url(#leftFace)" d="M207 522H709L795 680H466L1020 1686H850Z"/>
+  <path fill="url(#leftInner)" d="M466 680H646L1198 1686H1020Z"/>
+  <path fill="#981221" opacity=".75" d="M466 680H646L698 776 488 720Z"/>
+  <path fill="url(#bevel)" d="M207 522H709L700 505H217Z"/>
+  <path fill="url(#bevel)" d="M466 680 1020 1686H1038L478 701Z"/>
+</svg>

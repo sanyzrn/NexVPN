@@ -567,7 +567,7 @@ class _LatencyPill extends StatelessWidget {
       );
     }
     final rtt = e.rttMs ?? 0;
-    final color = rtt < 180 ? c.accent : (rtt < 400 ? c.warn : c.danger);
+    final color = rtt < 180 ? c.success : (rtt < 400 ? c.warn : c.danger);
     return Directionality(
       textDirection: TextDirection.ltr,
       child: Text(
@@ -749,7 +749,7 @@ class _DatacenterTile extends StatelessWidget {
               height: 7,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: health > 0 ? c.accent : c.textMuted,
+                color: health > 0 ? c.success : c.textMuted,
               ),
             ),
             const SizedBox(width: 9),
