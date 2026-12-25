@@ -8,6 +8,7 @@ package mobile
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"nexvpn/core/internal/runner"
@@ -26,6 +27,25 @@ type ProbeResult struct {
 	HTTPStatus int32
 	Error      string
 	Target     string
+}
+
+// ProbeProxyJSON is ProbeProxy returned as JSON with snake_case keys that
+// match the Dart ProbeResult.fromJson contract.
+func ProbeProxyJSON(probeConfig string, targetHost string, timeoutMs int32) string {
+	res := ProbeProxy(probeConfig, targetHost, timeoutMs)
+	payload := map[string]any{
+		"ok":          res.OK,
+		"status":      res.Status,
+		"rtt_ms":      res.RTTMs,
+		"http_status": res.HTTPStatus,
+		"error":       res.Error,
+		"target":      res.Target,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return `{"ok":false,"status":"connect_failed","error":"marshal failed"}`
+	}
+	return string(encoded)
 }
 
 // ProbeProxy starts a temporary core from probeConfig (which contains the
