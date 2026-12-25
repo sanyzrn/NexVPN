@@ -1,9 +1,8 @@
 // Package mobile is the gomobile-bind entry point for Android.
 //
-// The Android app uses sing-box's official experimental/libbox AAR for the
-// VpnService tunnel (Libbox.newCommandServer + StartOrReloadService). This
-// wrapper adds NexVPN's proxy-path probe and config validation helpers that
-// reuse the same trimmed sing-box core.
+// It hosts NexVPN's in-memory sing-box VpnService tunnel (zero configuration
+// snapshots written to disk) plus proxy-path probe and config validation
+// helpers reusing the same trimmed sing-box core.
 package mobile
 
 import (
@@ -55,8 +54,11 @@ func ProbeProxyDetailedJSON(probeConfig string, targetHost string, timeoutMs int
 }
 
 func runProbeJSON(probeConfig string, targetHost string, timeoutMs int32, detailed bool) string {
+	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	bootstrapped, _ := runner.ResolveProxyHosts(resolveCtx, probeConfig, 4*time.Second)
+	resolveCancel()
 	r := runner.NewRunner()
-	if err := r.Start(probeConfig); err != nil {
+	if err := r.Start(bootstrapped); err != nil {
 		return marshalResult(runner.ProbeResult{
 			OK:     false,
 			Status: runner.ProbeConnectFailed,
@@ -84,8 +86,11 @@ func runProbeJSON(probeConfig string, targetHost string, timeoutMs int32, detail
 // same proxy outbound but no inbound) and probes targetHost strictly through
 // the "proxy" outbound. The temporary core is stopped before returning.
 func ProbeProxy(probeConfig string, targetHost string, timeoutMs int32) *ProbeResult {
+	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	bootstrapped, _ := runner.ResolveProxyHosts(resolveCtx, probeConfig, 4*time.Second)
+	resolveCancel()
 	r := runner.NewRunner()
-	if err := r.Start(probeConfig); err != nil {
+	if err := r.Start(bootstrapped); err != nil {
 		return &ProbeResult{OK: false, Status: runner.ProbeConnectFailed, Error: err.Error(), Target: targetHost}
 	}
 	defer r.Stop()

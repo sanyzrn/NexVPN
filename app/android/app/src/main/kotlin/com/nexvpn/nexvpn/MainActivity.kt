@@ -103,7 +103,9 @@ class MainActivity : FlutterActivity() {
     ) {
         executor.execute {
             try {
-                val json = if (detailed) {
+                val json = if (TunnelBridge.isRunning()) {
+                    Mobile.probeActiveTunnelJSON(targetHost, timeoutMs, detailed)
+                } else if (detailed) {
                     Mobile.probeProxyDetailedJSON(probeConfig, targetHost, timeoutMs)
                 } else {
                     Mobile.probeProxyJSON(probeConfig, targetHost, timeoutMs)
