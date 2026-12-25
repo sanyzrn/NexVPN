@@ -973,6 +973,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count} {count, plural, =1{host} other{hosts}}'**
   String hostsCount(int count);
+
+  /// No description provided for @sortDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Default'**
+  String get sortDefault;
+
+  /// No description provided for @sortLatency.
+  ///
+  /// In en, this message translates to:
+  /// **'Latency'**
+  String get sortLatency;
+
+  /// No description provided for @measureLatency.
+  ///
+  /// In en, this message translates to:
+  /// **'Ping'**
+  String get measureLatency;
+
+  /// No description provided for @stopMeasuring.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get stopMeasuring;
+
+  /// No description provided for @latencyUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unreach.'**
+  String get latencyUnreachable;
+
+  /// No description provided for @probeKeptActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Check timed out — tunnel stayed active.'**
+  String get probeKeptActive;
 }
 
 class _AppLocalizationsDelegate

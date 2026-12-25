@@ -471,4 +471,22 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$count $_temp0';
   }
+
+  @override
+  String get sortDefault => 'Default';
+
+  @override
+  String get sortLatency => 'Latency';
+
+  @override
+  String get measureLatency => 'Ping';
+
+  @override
+  String get stopMeasuring => 'Stop';
+
+  @override
+  String get latencyUnreachable => 'Unreach.';
+
+  @override
+  String get probeKeptActive => 'Check timed out — tunnel stayed active.';
 }

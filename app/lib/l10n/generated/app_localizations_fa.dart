@@ -465,4 +465,22 @@ class AppLocalizationsFa extends AppLocalizations {
   String hostsCount(int count) {
     return '$count میزبان';
   }
+
+  @override
+  String get sortDefault => 'پیش‌فرض';
+
+  @override
+  String get sortLatency => 'تأخیر';
+
+  @override
+  String get measureLatency => 'پینگ';
+
+  @override
+  String get stopMeasuring => 'توقف';
+
+  @override
+  String get latencyUnreachable => 'غیرقابل‌دسترس';
+
+  @override
+  String get probeKeptActive => 'بررسی منقضی شد — تونل فعال ماند.';
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -6,10 +7,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/domain/app_error.dart';
 import '../../core/domain/connection_state.dart';
 import '../../core/domain/server_node.dart';
+import '../../engine/latency_service.dart';
 import '../../l10n/error_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/auth_controller.dart';
-import '../../state/providers.dart';
+import '../../state/latency_provider.dart';
 import '../../state/tunnel_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
@@ -34,6 +36,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
   final Set<String> _expandedCountries = <String>{};
   ServerNode? _staged;
   bool _bestBusy = false;
+  bool _autoSwept = false;
 
   @override
   void dispose() {
@@ -48,6 +51,14 @@ class _ServersViewState extends ConsumerState<ServersView> {
   }
 
   ServerNode _pickHostForDatacenter(List<ServerNode> dcNodes) {
+    final latency = ref.read(latencyProvider).byHost;
+    final ordered = orderSiblingsByLatency(dcNodes, latency);
+    if (ordered.isNotEmpty) {
+      final top = ordered.first;
+      if (latency[top.hostname]?.state == HostLatencyState.reachable) {
+        return top;
+      }
+    }
     final hosts = <ServerHost>[
       for (final n in dcNodes) ServerHost(hostname: n.hostname, weight: n.weight, health: n.health),
     ];
@@ -62,50 +73,15 @@ class _ServersViewState extends ConsumerState<ServersView> {
     if (session == null) return;
     setState(() => _bestBusy = true);
     try {
-      final best = await ref.read(vpnProviderProvider).fetchBestLocation(session);
-      List<ServerNode> servers;
-      try {
-        servers = await ref.read(serversProvider.future);
-      } catch (_) {
-        servers = const <ServerNode>[];
-      }
-      ServerNode? node;
-      if (best != null) {
-        for (final candidate in servers) {
-          if (candidate.hostname == best.hostname && !candidate.locked) {
-            node = candidate;
-            break;
-          }
-        }
-        node ??= ServerNode(
-          dcId: best.dcId,
-          city: best.cityName,
-          nick: best.shortName,
-          countryCode: best.countryCode,
-          countryName: best.locationName,
-          hostname: best.hostname,
-          weight: 1,
-          health: 1,
-          isPro: session.isPremium,
-          locked: false,
-        );
-      } else {
-        final unlocked = servers.where((n) => !n.locked).toList();
-        if (unlocked.isNotEmpty) node = unlocked.first;
-      }
-      if (!mounted) return;
-      if (node == null) {
-        _snack(l.errorServerUnavailable);
-        return;
-      }
-      final siblings = servers.where((s) => s.dcId == node!.dcId).toList(growable: false);
-      await ref.read(tunnelProvider.notifier).connect(node, siblings: siblings);
+      final ok = await ref.read(tunnelProvider.notifier).connectAutopilot();
       if (!mounted) return;
       final result = ref.read(tunnelProvider);
-      if (result.state == TunnelState.connected) {
+      if (ok || result.state == TunnelState.connected) {
         widget.onConnected();
       } else if (result.error != null) {
         _snack(localizeAppError(l, result.error!.code));
+      } else {
+        _snack(l.errorServerUnavailable);
       }
     } on AppError catch (err) {
       if (mounted) _snack(localizeAppError(l, err.code));
@@ -130,6 +106,17 @@ class _ServersViewState extends ConsumerState<ServersView> {
     } else if (result.error != null) {
       _snack(localizeAppError(l, result.error!.code));
     }
+  }
+
+  void _maybeAutoMeasure(List<ServerNode> nodes) {
+    if (_autoSwept || nodes.isEmpty) return;
+    final tunnel = ref.read(tunnelProvider);
+    if (tunnel.isBusy) return;
+    _autoSwept = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(ref.read(latencyProvider.notifier).measureDatacenters(nodes));
+    });
   }
 
   @override
@@ -169,8 +156,10 @@ class _ServersViewState extends ConsumerState<ServersView> {
         ),
       );
     }
+
     final serversAsync = ref.watch(serversProvider);
     final tunnel = ref.watch(tunnelProvider);
+    final latency = ref.watch(latencyProvider);
     final query = _searchController.text.trim().toLowerCase();
 
     return Column(
@@ -184,14 +173,41 @@ class _ServersViewState extends ConsumerState<ServersView> {
                   Expanded(
                     child: Text(
                       l.serversTitle,
-                      style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: c.text),
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.2,
+                        color: c.text,
+                      ),
                     ),
                   ),
                   SecondaryButton(
-                    label: l.retry,
-                    icon: Icons.refresh,
+                    key: const Key('measureLatencyButton'),
+                    label: latency.sweeping
+                        ? '${latency.completed}/${latency.total}'
+                        : l.measureLatency,
+                    icon: latency.sweeping ? Icons.close : Icons.speed,
                     onPressed: () {
-                      ref.read(loggerProvider).info('refresh server list');
+                      final notifier = ref.read(latencyProvider.notifier);
+                      if (latency.sweeping) {
+                        notifier.cancelSweep();
+                        return;
+                      }
+                      final nodes = serversAsync.asData?.value;
+                      if (nodes != null && nodes.isNotEmpty) {
+                        unawaited(notifier.measureDatacenters(nodes, force: true));
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: l.retry,
+                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(Icons.refresh, size: 17, color: c.textSecondary),
+                    onPressed: () async {
+                      _autoSwept = false;
+                      await ref.read(serverCacheProvider).clear();
                       ref.invalidate(serversProvider);
                     },
                   ),
@@ -264,14 +280,38 @@ class _ServersViewState extends ConsumerState<ServersView> {
                 ),
               ),
               const SizedBox(height: 8),
-              Segmented<int>(
-                items: [
-                  SegItem(0, l.filterAll),
-                  SegItem(1, l.filterFree),
-                  SegItem(2, l.filterPro),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: Segmented<int>(
+                      items: [
+                        SegItem(0, l.filterAll),
+                        SegItem(1, l.filterFree),
+                        SegItem(2, l.filterPro),
+                      ],
+                      selected: _filter,
+                      onChanged: (value) => setState(() => _filter = value),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    flex: 2,
+                    child: Segmented<bool>(
+                      key: const Key('latencySortToggle'),
+                      items: [
+                        SegItem(false, l.sortDefault),
+                        SegItem(true, l.sortLatency),
+                      ],
+                      selected: latency.sortByLatency,
+                      onChanged: (val) {
+                        if (val != latency.sortByLatency) {
+                          ref.read(latencyProvider.notifier).toggleSortByLatency();
+                        }
+                      },
+                    ),
+                  ),
                 ],
-                selected: _filter,
-                onChanged: (value) => setState(() => _filter = value),
               ),
               const SizedBox(height: 10),
               serversAsync.when(
@@ -304,6 +344,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
                   ],
                 ),
                 data: (nodes) {
+                  _maybeAutoMeasure(nodes);
                   final filtered = nodes.where((node) {
                     if (_filter == 1 && node.isPro) return false;
                     if (_filter == 2 && !node.isPro) return false;
@@ -339,22 +380,54 @@ class _ServersViewState extends ConsumerState<ServersView> {
                     dcs.putIfAbsent(node.dcId, () => <ServerNode>[]).add(node);
                   }
 
-                  if (_expandedCountries.isEmpty && countries.isNotEmpty) {
-                    _expandedCountries.add(countries.keys.first);
+                  final entries = countries.entries.toList();
+                  if (latency.sortByLatency) {
+                    entries.sort((a, b) {
+                      final dcsA = a.value['dcs'] as Map<int, List<ServerNode>>;
+                      final dcsB = b.value['dcs'] as Map<int, List<ServerNode>>;
+                      int bestRank(Map<int, List<ServerNode>> m) {
+                        var best = 3;
+                        for (final list in m.values) {
+                          final r = latency.dcSortRank(list);
+                          if (r < best) best = r;
+                        }
+                        return best;
+                      }
+
+                      int bestRtt(Map<int, List<ServerNode>> m) {
+                        var best = 999999;
+                        for (final list in m.values) {
+                          final r = latency.dcSortRtt(list);
+                          if (r < best) best = r;
+                        }
+                        return best;
+                      }
+
+                      final rankCmp = bestRank(dcsA).compareTo(bestRank(dcsB));
+                      if (rankCmp != 0) return rankCmp;
+                      return bestRtt(dcsA).compareTo(bestRtt(dcsB));
+                    });
+                  }
+
+                  if (_expandedCountries.isEmpty && entries.isNotEmpty) {
+                    _expandedCountries.add(entries.first.key);
                   }
 
                   return Column(
                     children: [
-                      for (final entry in countries.entries)
+                      for (final entry in entries)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 7),
                           child: _CountryGroup(
                             countryCode: entry.value['code'] as String,
                             countryName: entry.value['name'] as String,
                             dcs: entry.value['dcs'] as Map<int, List<ServerNode>>,
+                            latency: latency,
+                            sortByLatency: latency.sortByLatency,
                             expanded: _expandedCountries.contains(entry.key) || query.isNotEmpty,
                             selectedDcId: _staged?.dcId,
-                            activeDcId: tunnel.state == TunnelState.connected || tunnel.state == TunnelState.switching
+                            activeDcId: tunnel.state == TunnelState.connected ||
+                                    tunnel.state == TunnelState.switching
                                 ? tunnel.node?.dcId
                                 : null,
                             onToggle: () => setState(() {
@@ -424,11 +497,62 @@ class _ServersViewState extends ConsumerState<ServersView> {
   }
 }
 
+class _LatencyPill extends StatelessWidget {
+  const _LatencyPill({required this.entry});
+  final HostLatencyEntry? entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    final e = entry;
+    if (e == null || e.state == HostLatencyState.untested) {
+      return Text(
+        '—',
+        style: TextStyle(
+          fontSize: 10.5,
+          color: c.textMuted,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      );
+    }
+    if (e.state == HostLatencyState.measuring) {
+      return SizedBox(
+        width: 11,
+        height: 11,
+        child: CircularProgressIndicator(strokeWidth: 1.5, color: c.textMuted),
+      );
+    }
+    if (e.state == HostLatencyState.unreachable || e.state == HostLatencyState.authError) {
+      return Text(
+        l.latencyUnreachable,
+        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: c.danger.withValues(alpha: 0.85)),
+      );
+    }
+    final rtt = e.rttMs ?? 0;
+    final color = rtt < 180 ? c.accent : (rtt < 400 ? c.warn : c.danger);
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Text(
+        formatLatency(rtt),
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: color,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+}
+
 class _CountryGroup extends StatelessWidget {
   const _CountryGroup({
     required this.countryCode,
     required this.countryName,
     required this.dcs,
+    required this.latency,
+    required this.sortByLatency,
     required this.expanded,
     required this.selectedDcId,
     required this.activeDcId,
@@ -439,6 +563,8 @@ class _CountryGroup extends StatelessWidget {
   final String countryCode;
   final String countryName;
   final Map<int, List<ServerNode>> dcs;
+  final LatencyState latency;
+  final bool sortByLatency;
   final bool expanded;
   final int? selectedDcId;
   final int? activeDcId;
@@ -450,6 +576,15 @@ class _CountryGroup extends StatelessWidget {
     final c = context.colors;
     final totalHosts = dcs.values.fold<int>(0, (sum, list) => sum + list.length);
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final dcEntries = dcs.entries.toList();
+    if (sortByLatency) {
+      dcEntries.sort((a, b) {
+        final rankCmp = latency.dcSortRank(a.value).compareTo(latency.dcSortRank(b.value));
+        if (rankCmp != 0) return rankCmp;
+        return latency.dcSortRtt(a.value).compareTo(latency.dcSortRtt(b.value));
+      });
+    }
+    final bestCountry = latency.countryBestEntry(dcs);
 
     return Container(
       decoration: BoxDecoration(
@@ -476,6 +611,10 @@ class _CountryGroup extends StatelessWidget {
                       style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
                     ),
                   ),
+                  if (bestCountry != null) ...[
+                    _LatencyPill(entry: bestCountry),
+                    const SizedBox(width: 8),
+                  ],
                   Text(
                     '$totalHosts',
                     style: TextStyle(
@@ -501,7 +640,7 @@ class _CountryGroup extends StatelessWidget {
             child: expanded
                 ? Column(
                     children: [
-                      for (final dc in dcs.entries)
+                      for (final dc in dcEntries)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(9, 0, 9, 7),
                           child: _DatacenterTile(
@@ -511,6 +650,7 @@ class _CountryGroup extends StatelessWidget {
                             health: dc.value.first.health,
                             isPro: dc.value.first.isPro,
                             locked: dc.value.every((n) => n.locked),
+                            latencyEntry: latency.dcEntry(dc.value),
                             selected: selectedDcId == dc.key,
                             active: activeDcId == dc.key,
                             onTap: () => onPickDc(dc.key, dc.value),
@@ -534,6 +674,7 @@ class _DatacenterTile extends StatelessWidget {
     required this.health,
     required this.isPro,
     required this.locked,
+    required this.latencyEntry,
     required this.selected,
     required this.active,
     required this.onTap,
@@ -545,6 +686,7 @@ class _DatacenterTile extends StatelessWidget {
   final int health;
   final bool isPro;
   final bool locked;
+  final HostLatencyEntry? latencyEntry;
   final bool selected;
   final bool active;
   final VoidCallback onTap;
@@ -604,6 +746,10 @@ class _DatacenterTile extends StatelessWidget {
                 ],
               ),
             ),
+            if (!locked) ...[
+              _LatencyPill(entry: latencyEntry),
+              const SizedBox(width: 7),
+            ],
             if (isPro)
               StatusBadge(
                 text: l.serverProTag,

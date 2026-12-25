@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/domain/connection_state.dart';
+import '../../engine/tray_service.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/settings_controller.dart';
 import '../../state/tunnel_provider.dart';
@@ -62,7 +63,9 @@ class _AppShellState extends ConsumerState<AppShell> {
       TunnelState.disconnected => 0.0,
     };
 
-    return Scaffold(
+    return WindowsTrayHost(
+      onOpenAccount: _openAccount,
+      child: Scaffold(
       backgroundColor: c.shellBg,
       body: SafeArea(
         child: Stack(
@@ -155,6 +158,7 @@ class _AppShellState extends ConsumerState<AppShell> {
           ],
         ),
       ),
+    ),
     );
   }
 }

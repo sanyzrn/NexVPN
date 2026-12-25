@@ -166,5 +166,11 @@
     "placeholders": {
       "count": {"type": "int"}
     }
-  }
+  },
+  "sortDefault": "Default",
+  "sortLatency": "Latency",
+  "measureLatency": "Ping",
+  "stopMeasuring": "Stop",
+  "latencyUnreachable": "Unreach.",
+  "probeKeptActive": "Check timed out — tunnel stayed active."
 }

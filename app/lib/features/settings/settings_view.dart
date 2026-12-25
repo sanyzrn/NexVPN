@@ -37,7 +37,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       ThemeMode.dark => l.themeDark,
       ThemeMode.system => l.themeSystem,
     };
-    final versionText = versionAsync.asData?.value ?? '0.1.0';
+    final versionText = versionAsync.asData?.value ?? '0.2.0';
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),

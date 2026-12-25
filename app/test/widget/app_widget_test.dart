@@ -7,6 +7,7 @@ import 'package:nexvpn/core/domain/server_node.dart';
 import 'package:nexvpn/core/domain/tunnel_engine.dart';
 import 'package:nexvpn/core/domain/vpn_provider.dart';
 import 'package:nexvpn/core/storage/secure_credential_store.dart';
+import 'package:nexvpn/engine/latency_service.dart';
 import 'package:nexvpn/l10n/generated/app_localizations.dart';
 import 'package:nexvpn/state/providers.dart';
 import 'package:nexvpn/state/settings_controller.dart';
@@ -93,11 +94,59 @@ class _CaptchaProvider extends FakeVpnProvider {
   }
 }
 
+class _FakeLatencyProber implements HostLatencyProber {
+  @override
+  Future<List<HostLatencyEntry>> probeHosts({
+    required List<String> hosts,
+    required ProxyCredentials credentials,
+    String targetHost = 'cp.cloudflare.com',
+    int port = 443,
+    int timeoutMs = 3500,
+    int concurrency = 6,
+    void Function(HostLatencyEntry entry)? onResult,
+    bool Function()? isCancelled,
+  }) async {
+    final now = DateTime.now();
+    final out = <HostLatencyEntry>[];
+    for (final host in hosts) {
+      final entry = switch (host) {
+        'fra1.example.com' => HostLatencyEntry(
+            host: host,
+            state: HostLatencyState.reachable,
+            rttMs: 65,
+            measuredAt: now,
+          ),
+        'ro1.example.com' => HostLatencyEntry(
+            host: host,
+            state: HostLatencyState.reachable,
+            rttMs: 280,
+            measuredAt: now,
+          ),
+        'de1.example.com' => HostLatencyEntry(
+            host: host,
+            state: HostLatencyState.reachable,
+            rttMs: 95,
+            measuredAt: now,
+          ),
+        _ => HostLatencyEntry(
+            host: host,
+            state: HostLatencyState.unreachable,
+            measuredAt: now,
+          ),
+      };
+      out.add(entry);
+      onResult?.call(entry);
+    }
+    return out;
+  }
+}
+
 Future<void> pumpApp(
   WidgetTester tester, {
   required VpnProvider provider,
   required CredentialStore store,
   required FakeTunnelEngine engine,
+  HostLatencyProber? latencyProber,
   Map<String, Object> prefs = const <String, Object>{},
 }) async {
   SharedPreferences.setMockInitialValues(prefs);
@@ -109,6 +158,7 @@ Future<void> pumpApp(
         vpnProviderProvider.overrideWithValue(provider),
         credentialStoreProvider.overrideWithValue(store),
         tunnelEngineProvider.overrideWithValue(engine),
+        latencyProberProvider.overrideWithValue(latencyProber ?? _FakeLatencyProber()),
       ],
       child: const NexVpnApp(),
     ),
@@ -283,5 +333,61 @@ void main() {
     expect(Theme.of(tester.element(find.text('Settings').last)).brightness, Brightness.dark);
     expect(find.text('Language'), findsNothing);
     expect(find.text('فارسی'), findsNothing);
+  });
+
+  testWidgets('servers tab displays measured latency and sorts ascending', (tester) async {
+    final store = InMemoryCredentialStore();
+    await store.writeSessionAuthHash('session-hash-123');
+    final provider = FakeVpnProvider(nodes: const <ServerNode>[
+      ServerNode(
+        dcId: 1,
+        city: 'Bucharest',
+        nick: 'otp',
+        countryCode: 'RO',
+        countryName: 'Romania',
+        hostname: 'ro1.example.com',
+        weight: 5,
+        health: 2,
+        isPro: false,
+        locked: false,
+      ),
+      ServerNode(
+        dcId: 2,
+        city: 'Frankfurt',
+        nick: 'fra',
+        countryCode: 'DE',
+        countryName: 'Germany',
+        hostname: 'de1.example.com',
+        weight: 5,
+        health: 2,
+        isPro: false,
+        locked: false,
+      ),
+    ]);
+    await pumpApp(
+      tester,
+      provider: provider,
+      store: store,
+      engine: FakeTunnelEngine(),
+    );
+
+    await tester.tap(find.text('Servers'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('280 ms'), findsWidgets);
+    expect(find.text('95 ms'), findsWidgets);
+
+    final beforeRo = tester.getTopLeft(find.text('Romania')).dy;
+    final beforeDe = tester.getTopLeft(find.text('Germany')).dy;
+    expect(beforeRo, lessThan(beforeDe));
+
+    await tester.tap(find.text('Latency'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final afterRo = tester.getTopLeft(find.text('Romania')).dy;
+    final afterDe = tester.getTopLeft(find.text('Germany')).dy;
+    expect(afterDe, lessThan(afterRo));
   });
 }

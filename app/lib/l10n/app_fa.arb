@@ -166,5 +166,11 @@
     "placeholders": {
       "count": {"type": "int"}
     }
-  }
+  },
+  "sortDefault": "پیش‌فرض",
+  "sortLatency": "تأخیر",
+  "measureLatency": "پینگ",
+  "stopMeasuring": "توقف",
+  "latencyUnreachable": "غیرقابل‌دسترس",
+  "probeKeptActive": "بررسی منقضی شد — تونل فعال ماند."
 }

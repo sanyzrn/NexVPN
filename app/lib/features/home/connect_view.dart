@@ -13,7 +13,6 @@ import '../../core/domain/vpn_provider.dart';
 import '../../l10n/error_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/auth_controller.dart';
-import '../../state/providers.dart';
 import '../../state/tunnel_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
@@ -35,45 +34,6 @@ class ConnectView extends ConsumerStatefulWidget {
 class _ConnectViewState extends ConsumerState<ConnectView> {
   bool _probing = false;
 
-  Future<ServerNode?> _resolveBestNode(List<ServerNode> servers) async {
-    final session = ref.read(authProvider).session;
-    if (session != null) {
-      try {
-        final best = await ref.read(vpnProviderProvider).fetchBestLocation(session);
-        if (best != null) {
-          for (final node in servers) {
-            if (node.hostname == best.hostname) return node;
-          }
-          return ServerNode(
-            dcId: best.dcId,
-            city: best.cityName,
-            nick: best.shortName,
-            countryCode: best.countryCode,
-            countryName: best.locationName,
-            hostname: best.hostname,
-            weight: 1,
-            health: 1,
-            isPro: session.isPremium,
-            locked: false,
-          );
-        }
-      } catch (_) {
-        // Fall through to the first unlocked server.
-      }
-    }
-    final unlocked = servers.where((n) => !n.locked).toList();
-    if (unlocked.isEmpty) return null;
-    final firstDc = <ServerHost>[
-      for (final n in unlocked.where((n) => n.dcId == unlocked.first.dcId))
-        ServerHost(hostname: n.hostname, weight: n.weight, health: n.health),
-    ];
-    final picked = selectWeightedHost(firstDc);
-    return unlocked.firstWhere(
-      (n) => n.hostname == picked.hostname,
-      orElse: () => unlocked.first,
-    );
-  }
-
   Future<void> _onOrbTap() async {
     final l = AppLocalizations.of(context);
     final messenger = ScaffoldMessenger.of(context);
@@ -91,23 +51,21 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
       return;
     }
 
-    final cached = ref.read(serversProvider).asData?.value;
-    List<ServerNode>? resolved = cached;
-    try {
-      resolved ??= await ref.read(serversProvider.future);
-    } catch (_) {
+    final existingNode = tunnel.node;
+    if (existingNode != null) {
+      final servers = ref.read(serversProvider).asData?.value ?? const <ServerNode>[];
+      final siblings = servers.where((s) => s.dcId == existingNode.dcId).toList(growable: false);
+      await notifier.connect(existingNode, siblings: siblings);
       return;
     }
-    final servers = resolved ?? const <ServerNode>[];
-    var node = tunnel.node;
-    node ??= await _resolveBestNode(servers);
+
+    // No explicit server selected: run real-network Autopilot (bounded probe
+    // shortlist + cached latencies + BestLocation hint + fallback DC).
+    final ok = await notifier.connectAutopilot();
     if (!mounted) return;
-    if (node == null) {
+    if (!ok && ref.read(tunnelProvider).error == null) {
       messenger.showSnackBar(SnackBar(content: Text(l.errorServerUnavailable)));
-      return;
     }
-    final siblings = servers.where((s) => s.dcId == node!.dcId).toList(growable: false);
-    await notifier.connect(node, siblings: siblings);
   }
 
   Future<void> _runProbe() async {
@@ -264,8 +222,17 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                     : (probe.ok
                         ? '${l.probeOk} · ${probe.rttMs != null ? formatLatency(probe.rttMs!) : '—'}'
                         : l.probeFailedLabel),
-                valueColor: probe == null ? c.textSecondary : (probe.ok ? c.accent : c.danger),
+                valueColor: probe == null
+                    ? c.textSecondary
+                    : (probe.ok ? c.accent : (state == TunnelState.connected ? c.warn : c.danger)),
               ),
+              if (probe != null && !probe.ok && state == TunnelState.connected) ...[
+                const SizedBox(height: 3),
+                Text(
+                  l.probeKeptActive,
+                  style: TextStyle(fontSize: 10, color: c.warn),
+                ),
+              ],
               if (probe != null && probe.ok) ...[
                 const SizedBox(height: 3),
                 Text(

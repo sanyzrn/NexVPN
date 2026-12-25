@@ -51,6 +51,17 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  static const UINT kShowWindowMsg =
+      ::RegisterWindowMessageW(L"NexVPN.ShowExistingWindow");
+  if (kShowWindowMsg != 0 && message == kShowWindowMsg) {
+    ::ShowWindow(hwnd, SW_SHOW);
+    if (::IsIconic(hwnd)) {
+      ::ShowWindow(hwnd, SW_RESTORE);
+    }
+    ::SetForegroundWindow(hwnd);
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
