@@ -1,0 +1,171 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nexvpn/core/domain/app_error.dart';
+import 'package:nexvpn/core/domain/connection_state.dart';
+import 'package:nexvpn/core/domain/server_node.dart';
+import 'package:nexvpn/core/domain/tunnel_engine.dart';
+import 'package:nexvpn/core/domain/vpn_provider.dart';
+import 'package:nexvpn/core/storage/secure_credential_store.dart';
+import 'package:nexvpn/engine/tunnel_controller.dart';
+
+import '../support/fakes.dart';
+
+const okProbe = ProbeResult(ok: true, status: ProbeStatus.ok, rttMs: 42, target: 'cp.cloudflare.com:443');
+const authProbe = ProbeResult(ok: false, status: ProbeStatus.proxyAuthRequired, error: 'authentication required');
+const timeoutProbe = ProbeResult(ok: false, status: ProbeStatus.timeout, error: 'timeout');
+const failedProbe = ProbeResult(ok: false, status: ProbeStatus.connectFailed, error: 'refused');
+
+ServerNode makeNode({int dcId = 1, String host = 'a.example.com', bool locked = false}) => ServerNode(
+      dcId: dcId,
+      city: 'Frankfurt',
+      nick: 'fra',
+      countryCode: 'DE',
+      countryName: 'Germany',
+      hostname: host,
+      weight: 5,
+      health: 2,
+      isPro: false,
+      locked: locked,
+    );
+
+void main() {
+  late InMemoryCredentialStore store;
+  late FakeVpnProvider provider;
+
+  setUp(() {
+    store = InMemoryCredentialStore();
+    provider = FakeVpnProvider();
+  });
+
+  TunnelController build(FakeTunnelEngine engine) => TunnelController(
+        provider: provider,
+        engine: engine,
+        store: store,
+      );
+
+  test('connect succeeds only after a passing proxy probe', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe]);
+    final controller = build(engine);
+    expect(controller.state, TunnelState.disconnected);
+
+    await controller.connect(session: testSession, node: makeNode());
+
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'a.example.com');
+    expect(controller.probe?.rttMs, 42);
+    expect(engine.startedConfigs.length, 1);
+    expect(engine.startedConfigs.first, contains('a.example.com'));
+    expect(engine.startedProbeConfigs.first, isNot(contains('"tun"')));
+    expect(provider.credentialFetches, 1);
+  });
+
+  test('failed probe without siblings stops the core and surfaces an error', () async {
+    final engine = FakeTunnelEngine(probeResults: const [failedProbe]);
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode());
+    expect(controller.state, TunnelState.error);
+    expect(controller.error?.code, AppErrorCode.probeFailed);
+    expect(engine.stops, greaterThanOrEqualTo(1));
+    expect(controller.activeHost, isNull);
+  });
+
+  test('timeout fails over to a sibling host in the same datacenter', () async {
+    final engine = FakeTunnelEngine(probeResults: const [timeoutProbe, okProbe]);
+    final controller = build(engine);
+    final first = makeNode(host: 'a.example.com');
+    final sibling = makeNode(host: 'b.example.com');
+    final otherDc = makeNode(dcId: 2, host: 'c.example.com');
+    await controller.connect(session: testSession, node: first, siblings: <ServerNode>[first, sibling, otherDc]);
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'b.example.com');
+    expect(engine.startedConfigs.length, 2);
+    expect(engine.startedConfigs.last, contains('b.example.com'));
+    expect(engine.startedConfigs.any((c) => c.contains('c.example.com')), isFalse);
+  });
+
+  test('407 refreshes credentials once and re-probes', () async {
+    await store.writeProxyCredentials(const ProxyCredentials(username: 'old', password: 'bad'));
+    provider.credentials = const ProxyCredentials(username: 'good', password: 'fresh');
+    final engine = FakeTunnelEngine(probeResults: const [authProbe, okProbe]);
+    final controller = build(engine);
+
+    await controller.connect(session: testSession, node: makeNode());
+
+    expect(controller.state, TunnelState.connected);
+    expect(provider.credentialFetches, 1);
+    expect(engine.startedConfigs.length, 2);
+    expect(engine.startedConfigs.first, contains('"password":"bad"'));
+    expect(engine.startedConfigs.last, contains('"password":"fresh"'));
+  });
+
+  test('second 407 fails cleanly without endless retries', () async {
+    final engine = FakeTunnelEngine(probeResults: const [authProbe, authProbe]);
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode());
+    expect(controller.state, TunnelState.error);
+    expect(controller.error?.code, AppErrorCode.proxyAuthRequired);
+    expect(provider.credentialFetches, 2, reason: 'one initial fetch plus one refresh');
+    expect(engine.startedConfigs.length, 2);
+    expect(engine.stops, greaterThanOrEqualTo(1));
+  });
+
+  test('start failure reports the error immediately', () async {
+    final engine = FakeTunnelEngine(startError: const AppError(AppErrorCode.adminRequired));
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode());
+    expect(controller.state, TunnelState.error);
+    expect(controller.error?.code, AppErrorCode.adminRequired);
+    expect(engine.probeCalls, 0);
+  });
+
+  test('disconnect moves through disconnecting to disconnected and stops core', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe]);
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode());
+    await controller.disconnect();
+    expect(controller.state, TunnelState.disconnected);
+    expect(controller.activeHost, isNull);
+    expect(controller.probe, isNull);
+    expect(engine.stops, 1);
+  });
+
+  test('switching servers passes through the switching state', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe, okProbe]);
+    final controller = build(engine);
+    final states = <TunnelState>[];
+    controller.onChanged = () => states.add(controller.state);
+
+    await controller.connect(session: testSession, node: makeNode(host: 'a.example.com'));
+    await controller.connect(session: testSession, node: makeNode(host: 'b.example.com'));
+
+    expect(controller.state, TunnelState.connected);
+    expect(controller.activeHost, 'b.example.com');
+    expect(states, contains(TunnelState.connecting));
+    expect(states, contains(TunnelState.connected));
+    expect(states, contains(TunnelState.switching));
+    expect(engine.startedConfigs.last, contains('b.example.com'));
+  });
+
+  test('manual probe failure tears the tunnel down and reports error', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe, failedProbe]);
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode());
+    expect(controller.state, TunnelState.connected);
+
+    final result = await controller.probeNow();
+
+    expect(result?.ok, isFalse);
+    expect(controller.state, TunnelState.error);
+    expect(controller.error?.code, AppErrorCode.probeFailed);
+    expect(engine.stops, greaterThanOrEqualTo(1));
+  });
+
+  test('reset returns to a clean disconnected state', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe]);
+    final controller = build(engine);
+    await controller.connect(session: testSession, node: makeNode());
+    await controller.reset();
+    expect(controller.state, TunnelState.disconnected);
+    expect(controller.node, isNull);
+    expect(controller.activeHost, isNull);
+  });
+}

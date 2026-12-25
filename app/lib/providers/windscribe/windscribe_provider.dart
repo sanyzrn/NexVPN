@@ -1,0 +1,147 @@
+import '../../core/domain/app_error.dart';
+import '../../core/domain/server_node.dart';
+import '../../core/domain/vpn_provider.dart';
+import '../../core/logging/redacted_logger.dart';
+import '../../core/storage/secure_credential_store.dart';
+import 'windscribe_api_client.dart';
+import 'windscribe_error_mapper.dart';
+import 'windscribe_models.dart';
+
+/// Self-contained Windscribe HTTPS Proxy provider.
+///
+/// The account password lives only in transient memory while login/2FA is
+/// in progress. Only `session_auth_hash` and decoded proxy credentials are
+/// written to secure storage.
+class WindscribeProvider implements VpnProvider {
+  WindscribeProvider({
+    required WindscribeApiClient client,
+    required CredentialStore store,
+    RedactedLogger? logger,
+  })  : _client = client,
+        _store = store,
+        _logger = logger;
+
+  final WindscribeApiClient _client;
+  final CredentialStore _store;
+  final RedactedLogger? _logger;
+
+  @override
+  Future<LoginResult> startLogin({required String username, required String password}) async {
+    final token = await _client.loginToken(username: username, password: password);
+    if (token.captcha != null) {
+      _logger?.info('login requires captcha');
+      return LoginResult(
+        outcome: LoginOutcome.requiresCaptcha,
+        captcha: token.captcha,
+        secureToken: token.secureToken,
+      );
+    }
+    return _createSession(username: username, password: password, secureToken: token.secureToken);
+  }
+
+  @override
+  Future<LoginResult> createSession({
+    required String username,
+    required String password,
+    String? secureToken,
+    String? twoFactorCode,
+    int? captchaSolution,
+    CaptchaTrail? captchaTrail,
+  }) {
+    return _createSession(
+      username: username,
+      password: password,
+      secureToken: secureToken,
+      twoFactorCode: twoFactorCode,
+      captchaSolution: captchaSolution,
+      captchaTrail: captchaTrail,
+    );
+  }
+
+  Future<LoginResult> _createSession({
+    required String username,
+    required String password,
+    String? secureToken,
+    String? twoFactorCode,
+    int? captchaSolution,
+    CaptchaTrail? captchaTrail,
+  }) async {
+    try {
+      final json = await _client.createSession(
+        username: username,
+        password: password,
+        secureToken: secureToken,
+        twoFactorCode: twoFactorCode,
+        captchaSolution: captchaSolution,
+        captchaTrail: captchaTrail,
+      );
+      final session = WindscribeModels.parseSession(json);
+      await _store.writeSessionAuthHash(session.sessionAuthHash);
+      _logger?.info('login ok user=${session.username} premium=${session.isPremium}');
+      return LoginResult(outcome: LoginOutcome.authenticated, session: session);
+    } on AppError catch (err) {
+      if (err.code == AppErrorCode.twoFactorInvalid ||
+          err.code == AppErrorCode.twoFactorRequired) {
+        _logger?.warn('login requires 2FA code');
+        return LoginResult(
+          outcome: LoginOutcome.requiresTwoFactor,
+          secureToken: secureToken,
+          error: err,
+        );
+      }
+      if (err.code == AppErrorCode.unknown && looksLikeTwoFactorError(err.detail)) {
+        return LoginResult(
+          outcome: LoginOutcome.requiresTwoFactor,
+          secureToken: secureToken,
+          error: AppError(AppErrorCode.twoFactorInvalid, detail: err.detail),
+        );
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<AuthSession?> restoreSession() async {
+    final hash = await _store.readSessionAuthHash();
+    if (hash == null) return null;
+    final json = await _client.getSession(hash);
+    return WindscribeModels.parseSession(json, fallbackSessionHash: hash);
+  }
+
+  @override
+  Future<AuthSession> refreshSession(AuthSession session) async {
+    final json = await _client.getSession(session.sessionAuthHash);
+    return WindscribeModels.parseSession(json, fallbackSessionHash: session.sessionAuthHash);
+  }
+
+  @override
+  Future<List<ServerNode>> fetchServers(AuthSession session) async {
+    final list = await _client.serverList(
+      isPremium: session.isPremium,
+      locHash: session.locHash,
+      alc: session.alc,
+    );
+    return list.toNodes(
+      isPremium: session.isPremium,
+      locHash: session.locHash,
+      allowList: session.alc,
+    );
+  }
+
+  @override
+  Future<BestLocation?> fetchBestLocation(AuthSession session) => _client.bestLocation(session.sessionAuthHash);
+
+  @override
+  Future<ProxyCredentials> fetchProxyCredentials(AuthSession session) async {
+    final credentials = await _client.serverCredentials(session.sessionAuthHash);
+    await _store.writeProxyCredentials(credentials);
+    return credentials;
+  }
+
+  @override
+  Future<void> logout(AuthSession session) async {
+    await _client.deleteSessionBestEffort(session.sessionAuthHash);
+    await _store.clearAll();
+    _logger?.info('signed out and cleared stored secrets');
+  }
+}

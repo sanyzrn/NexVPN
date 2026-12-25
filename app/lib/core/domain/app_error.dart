@@ -1,0 +1,48 @@
+/// Typed application errors shared by all layers.
+enum AppErrorCode {
+  network,
+  timeout,
+  invalidCredentials,
+  rateLimited,
+  sessionInvalid,
+  sessionExpired,
+  notAvailable,
+  accountSuspended,
+  ipBlocked,
+  authHashMissing,
+  sessionCreationFailed,
+  twoFactorRequired,
+  twoFactorInvalid,
+  captchaFailed,
+  serverUnavailable,
+  proxyAuthRequired,
+  tlsError,
+  probeTimeout,
+  probeFailed,
+  adminRequired,
+  wintunMissing,
+  coreUnavailable,
+  coreStartFailed,
+  storageError,
+  unknown,
+}
+
+class AppError implements Exception {
+  const AppError(this.code, {this.detail, this.wsErrorCode});
+
+  final AppErrorCode code;
+
+  /// Short technical detail. Must already be redacted of secrets.
+  final String? detail;
+
+  /// Numeric Windscribe error code, when the API returned one.
+  final int? wsErrorCode;
+
+  @override
+  String toString() => 'AppError(${code.name}${wsErrorCode != null ? ', ws=$wsErrorCode' : ''})';
+}
+
+/// True when the error means the stored session is unusable and the user
+/// must sign in again.
+bool isSessionFatal(AppErrorCode code) =>
+    code == AppErrorCode.sessionInvalid || code == AppErrorCode.sessionExpired;

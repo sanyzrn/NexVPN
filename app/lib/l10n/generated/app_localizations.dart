@@ -1,0 +1,818 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations_en.dart';
+import 'app_localizations_fa.dart';
+
+// ignore_for_file: type=lint
+
+/// Callers can lookup localized strings with an instance of AppLocalizations
+/// returned by `AppLocalizations.of(context)`.
+///
+/// Applications need to include `AppLocalizations.delegate()` in their app's
+/// `localizationDelegates` list, and the locales they support in the app's
+/// `supportedLocales` list. For example:
+///
+/// ```dart
+/// import 'generated/app_localizations.dart';
+///
+/// return MaterialApp(
+///   localizationsDelegates: AppLocalizations.localizationsDelegates,
+///   supportedLocales: AppLocalizations.supportedLocales,
+///   home: MyApplicationHome(),
+/// );
+/// ```
+///
+/// ## Update pubspec.yaml
+///
+/// Please make sure to update your pubspec.yaml to include the following
+/// packages:
+///
+/// ```yaml
+/// dependencies:
+///   # Internationalization support.
+///   flutter_localizations:
+///     sdk: flutter
+///   intl: any # Use the pinned version from flutter_localizations
+///
+///   # Rest of dependencies
+/// ```
+///
+/// ## iOS Applications
+///
+/// iOS applications define key application metadata, including supported
+/// locales, in an Info.plist file that is built into the application bundle.
+/// To configure the locales supported by your app, you’ll need to edit this
+/// file.
+///
+/// First, open your project’s ios/Runner.xcworkspace Xcode workspace file.
+/// Then, in the Project Navigator, open the Info.plist file under the Runner
+/// project’s Runner folder.
+///
+/// Next, select the Information Property List item, select Add Item from the
+/// Editor menu, then select Localizations from the pop-up menu.
+///
+/// Select and expand the newly-created Localizations item then, for each
+/// locale your application supports, add a new item and select the locale
+/// you wish to add from the pop-up menu in the Value field. This list should
+/// be consistent with the languages listed in the AppLocalizations.supportedLocales
+/// property.
+abstract class AppLocalizations {
+  AppLocalizations(String locale)
+    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+
+  final String localeName;
+
+  static AppLocalizations of(BuildContext context) {
+    return Localizations.of<AppLocalizations>(context, AppLocalizations)!;
+  }
+
+  static const LocalizationsDelegate<AppLocalizations> delegate =
+      _AppLocalizationsDelegate();
+
+  /// A list of this localizations delegate along with the default localizations
+  /// delegates.
+  ///
+  /// Returns a list of localizations delegates containing this delegate along with
+  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
+  /// and GlobalWidgetsLocalizations.delegate.
+  ///
+  /// Additional delegates can be added by appending to this list in
+  /// MaterialApp. This list does not have to be used at all if a custom list
+  /// of delegates is preferred or required.
+  static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
+      <LocalizationsDelegate<dynamic>>[
+        delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+      ];
+
+  /// A list of this localizations delegate's supported locales.
+  static const List<Locale> supportedLocales = <Locale>[
+    Locale('en'),
+    Locale('fa'),
+  ];
+
+  /// No description provided for @appTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'NexVPN'**
+  String get appTitle;
+
+  /// No description provided for @protocolName.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTPS Proxy'**
+  String get protocolName;
+
+  /// No description provided for @signInTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Welcome back'**
+  String get signInTitle;
+
+  /// No description provided for @signInSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with your Windscribe account.'**
+  String get signInSubtitle;
+
+  /// No description provided for @usernameLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Username'**
+  String get usernameLabel;
+
+  /// No description provided for @usernameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Windscribe username'**
+  String get usernameHint;
+
+  /// No description provided for @passwordLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Password'**
+  String get passwordLabel;
+
+  /// No description provided for @passwordHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Password'**
+  String get passwordHint;
+
+  /// No description provided for @twoFactorLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Two-factor code'**
+  String get twoFactorLabel;
+
+  /// No description provided for @twoFactorHint.
+  ///
+  /// In en, this message translates to:
+  /// **'6-digit code'**
+  String get twoFactorHint;
+
+  /// No description provided for @twoFactorHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the code from your authenticator app.'**
+  String get twoFactorHelp;
+
+  /// No description provided for @signInButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get signInButton;
+
+  /// No description provided for @signingIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Signing in...'**
+  String get signingIn;
+
+  /// No description provided for @captchaTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify you are human'**
+  String get captchaTitle;
+
+  /// No description provided for @captchaHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag the puzzle piece into place.'**
+  String get captchaHint;
+
+  /// No description provided for @captchaVerify.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify and sign in'**
+  String get captchaVerify;
+
+  /// No description provided for @captchaRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Windscribe asked for a human check.'**
+  String get captchaRequired;
+
+  /// No description provided for @cancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get cancel;
+
+  /// No description provided for @errorNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot reach Windscribe. Check your connection.'**
+  String get errorNetwork;
+
+  /// No description provided for @errorTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'The request timed out. Try again.'**
+  String get errorTimeout;
+
+  /// No description provided for @errorInvalidCredentials.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid username or password.'**
+  String get errorInvalidCredentials;
+
+  /// No description provided for @errorRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many failed attempts. Wait and try again.'**
+  String get errorRateLimited;
+
+  /// No description provided for @errorSessionInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Session is no longer valid. Sign in again.'**
+  String get errorSessionInvalid;
+
+  /// No description provided for @errorSessionExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'Session expired. Sign in again.'**
+  String get errorSessionExpired;
+
+  /// No description provided for @errorNotAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Not available for this connection type.'**
+  String get errorNotAvailable;
+
+  /// No description provided for @errorAccountSuspended.
+  ///
+  /// In en, this message translates to:
+  /// **'This account is suspended.'**
+  String get errorAccountSuspended;
+
+  /// No description provided for @errorIpBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Network activity was flagged. Try again later.'**
+  String get errorIpBlocked;
+
+  /// No description provided for @errorAuthHashMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Request signature was rejected.'**
+  String get errorAuthHashMissing;
+
+  /// No description provided for @errorSessionCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not create a user session.'**
+  String get errorSessionCreate;
+
+  /// No description provided for @errorTwoFactorRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your two-factor code.'**
+  String get errorTwoFactorRequired;
+
+  /// No description provided for @errorTwoFactorInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'The two-factor code is not valid.'**
+  String get errorTwoFactorInvalid;
+
+  /// No description provided for @errorCaptchaFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The human check was not accepted. Try again.'**
+  String get errorCaptchaFailed;
+
+  /// No description provided for @errorServerUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No server is available. Refresh the server list.'**
+  String get errorServerUnavailable;
+
+  /// No description provided for @errorProxyAuthRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'The proxy rejected the credentials.'**
+  String get errorProxyAuthRequired;
+
+  /// No description provided for @errorTlsError.
+  ///
+  /// In en, this message translates to:
+  /// **'Secure connection failed. The server certificate is not trusted.'**
+  String get errorTlsError;
+
+  /// No description provided for @errorProbeTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy check timed out.'**
+  String get errorProbeTimeout;
+
+  /// No description provided for @errorProbeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy check failed.'**
+  String get errorProbeFailed;
+
+  /// No description provided for @errorAdminRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Administrator rights are required for the tunnel.'**
+  String get errorAdminRequired;
+
+  /// No description provided for @errorWintunMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'WinTUN is missing next to the core.'**
+  String get errorWintunMissing;
+
+  /// No description provided for @errorCoreUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The VPN core is not available on this device.'**
+  String get errorCoreUnavailable;
+
+  /// No description provided for @errorCoreStartFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The VPN core could not start.'**
+  String get errorCoreStartFailed;
+
+  /// No description provided for @errorStorage.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot access secure storage.'**
+  String get errorStorage;
+
+  /// No description provided for @errorUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong.'**
+  String get errorUnknown;
+
+  /// No description provided for @stateNotConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Not connected'**
+  String get stateNotConnected;
+
+  /// No description provided for @stateConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting...'**
+  String get stateConnecting;
+
+  /// No description provided for @stateConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get stateConnected;
+
+  /// No description provided for @stateSwitching.
+  ///
+  /// In en, this message translates to:
+  /// **'Switching...'**
+  String get stateSwitching;
+
+  /// No description provided for @stateDisconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnecting...'**
+  String get stateDisconnecting;
+
+  /// No description provided for @stateError.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection failed'**
+  String get stateError;
+
+  /// No description provided for @orbConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get orbConnect;
+
+  /// No description provided for @orbDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get orbDisconnect;
+
+  /// No description provided for @orbBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait'**
+  String get orbBusy;
+
+  /// No description provided for @statusProbing.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking the proxy path...'**
+  String get statusProbing;
+
+  /// No description provided for @connectionDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection details'**
+  String get connectionDetails;
+
+  /// No description provided for @proxyProbe.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy path probe'**
+  String get proxyProbe;
+
+  /// No description provided for @probeNotRun.
+  ///
+  /// In en, this message translates to:
+  /// **'Not checked yet'**
+  String get probeNotRun;
+
+  /// No description provided for @probeOk.
+  ///
+  /// In en, this message translates to:
+  /// **'Passed'**
+  String get probeOk;
+
+  /// No description provided for @probeFailedLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get probeFailedLabel;
+
+  /// No description provided for @probeRttMs.
+  ///
+  /// In en, this message translates to:
+  /// **'{ms} ms'**
+  String probeRttMs(int ms);
+
+  /// No description provided for @runProbe.
+  ///
+  /// In en, this message translates to:
+  /// **'Check now'**
+  String get runProbe;
+
+  /// No description provided for @activeServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Active server'**
+  String get activeServer;
+
+  /// No description provided for @chooseServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a server'**
+  String get chooseServer;
+
+  /// No description provided for @bestLocation.
+  ///
+  /// In en, this message translates to:
+  /// **'Best location'**
+  String get bestLocation;
+
+  /// No description provided for @bestLocationSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Let Windscribe pick the closest server.'**
+  String get bestLocationSubtitle;
+
+  /// No description provided for @serverFreeTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Free'**
+  String get serverFreeTag;
+
+  /// No description provided for @serverProTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Pro'**
+  String get serverProTag;
+
+  /// No description provided for @serverLockedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Locked for free accounts'**
+  String get serverLockedHint;
+
+  /// No description provided for @navConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get navConnect;
+
+  /// No description provided for @navServers.
+  ///
+  /// In en, this message translates to:
+  /// **'Servers'**
+  String get navServers;
+
+  /// No description provided for @navSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings'**
+  String get navSettings;
+
+  /// No description provided for @serversTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Servers'**
+  String get serversTitle;
+
+  /// No description provided for @serversSearchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Search countries or cities'**
+  String get serversSearchHint;
+
+  /// No description provided for @filterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get filterAll;
+
+  /// No description provided for @filterFree.
+  ///
+  /// In en, this message translates to:
+  /// **'Free'**
+  String get filterFree;
+
+  /// No description provided for @filterPro.
+  ///
+  /// In en, this message translates to:
+  /// **'Pro'**
+  String get filterPro;
+
+  /// No description provided for @serversEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No servers match your search.'**
+  String get serversEmpty;
+
+  /// No description provided for @serversLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading servers...'**
+  String get serversLoading;
+
+  /// No description provided for @serversError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load the server list.'**
+  String get serversError;
+
+  /// No description provided for @retry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get retry;
+
+  /// No description provided for @selectedServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Selected server'**
+  String get selectedServer;
+
+  /// No description provided for @switchServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch server'**
+  String get switchServer;
+
+  /// No description provided for @connectToServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get connectToServer;
+
+  /// No description provided for @settingsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings'**
+  String get settingsTitle;
+
+  /// No description provided for @accountSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Account'**
+  String get accountSection;
+
+  /// No description provided for @planFree.
+  ///
+  /// In en, this message translates to:
+  /// **'Free'**
+  String get planFree;
+
+  /// No description provided for @planPro.
+  ///
+  /// In en, this message translates to:
+  /// **'Pro'**
+  String get planPro;
+
+  /// No description provided for @accountStatusActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get accountStatusActive;
+
+  /// No description provided for @accountStatusExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'Out of data or expired'**
+  String get accountStatusExpired;
+
+  /// No description provided for @accountStatusSuspended.
+  ///
+  /// In en, this message translates to:
+  /// **'Suspended'**
+  String get accountStatusSuspended;
+
+  /// No description provided for @sessionSecured.
+  ///
+  /// In en, this message translates to:
+  /// **'Session stored in OS secure storage'**
+  String get sessionSecured;
+
+  /// No description provided for @dataUsed.
+  ///
+  /// In en, this message translates to:
+  /// **'Data used'**
+  String get dataUsed;
+
+  /// No description provided for @unlimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlimited'**
+  String get unlimited;
+
+  /// No description provided for @quotaOf.
+  ///
+  /// In en, this message translates to:
+  /// **'{used} of {max}'**
+  String quotaOf(String used, String max);
+
+  /// No description provided for @signOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out'**
+  String get signOut;
+
+  /// No description provided for @appearance.
+  ///
+  /// In en, this message translates to:
+  /// **'Appearance'**
+  String get appearance;
+
+  /// No description provided for @theme.
+  ///
+  /// In en, this message translates to:
+  /// **'Theme'**
+  String get theme;
+
+  /// No description provided for @themeSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'System'**
+  String get themeSystem;
+
+  /// No description provided for @themeLight.
+  ///
+  /// In en, this message translates to:
+  /// **'Light'**
+  String get themeLight;
+
+  /// No description provided for @themeDark.
+  ///
+  /// In en, this message translates to:
+  /// **'Dark'**
+  String get themeDark;
+
+  /// No description provided for @language.
+  ///
+  /// In en, this message translates to:
+  /// **'Language'**
+  String get language;
+
+  /// No description provided for @languageEnglish.
+  ///
+  /// In en, this message translates to:
+  /// **'English'**
+  String get languageEnglish;
+
+  /// No description provided for @languagePersian.
+  ///
+  /// In en, this message translates to:
+  /// **'فارسی'**
+  String get languagePersian;
+
+  /// No description provided for @diagnostics.
+  ///
+  /// In en, this message translates to:
+  /// **'Diagnostics'**
+  String get diagnostics;
+
+  /// No description provided for @logsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Redacted logs'**
+  String get logsTitle;
+
+  /// No description provided for @logsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No log entries yet.'**
+  String get logsEmpty;
+
+  /// No description provided for @copyLogs.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy logs'**
+  String get copyLogs;
+
+  /// No description provided for @logsCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Logs copied.'**
+  String get logsCopied;
+
+  /// No description provided for @redactedNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Tokens, passwords and auth headers are removed.'**
+  String get redactedNote;
+
+  /// No description provided for @about.
+  ///
+  /// In en, this message translates to:
+  /// **'About'**
+  String get about;
+
+  /// No description provided for @versionLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version}'**
+  String versionLabel(String version);
+
+  /// No description provided for @licenseLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'License: GPL-3.0-or-later'**
+  String get licenseLabel;
+
+  /// No description provided for @unofficialNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Unofficial client. Not affiliated with Windscribe.'**
+  String get unofficialNote;
+
+  /// No description provided for @adminHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Run NexVPN as Administrator so the core can create the WinTUN interface.'**
+  String get adminHint;
+
+  /// No description provided for @probeTargetLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Probe target'**
+  String get probeTargetLabel;
+}
+
+class _AppLocalizationsDelegate
+    extends LocalizationsDelegate<AppLocalizations> {
+  const _AppLocalizationsDelegate();
+
+  @override
+  Future<AppLocalizations> load(Locale locale) {
+    return SynchronousFuture<AppLocalizations>(lookupAppLocalizations(locale));
+  }
+
+  @override
+  bool isSupported(Locale locale) =>
+      <String>['en', 'fa'].contains(locale.languageCode);
+
+  @override
+  bool shouldReload(_AppLocalizationsDelegate old) => false;
+}
+
+AppLocalizations lookupAppLocalizations(Locale locale) {
+  // Lookup logic when only language code is specified.
+  switch (locale.languageCode) {
+    case 'en':
+      return AppLocalizationsEn();
+    case 'fa':
+      return AppLocalizationsFa();
+  }
+
+  throw FlutterError(
+    'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
+    'an issue with the localizations generation tool. Please file an issue '
+    'on GitHub with a reproducible sample app and the gen-l10n configuration '
+    'that was used.',
+  );
+}

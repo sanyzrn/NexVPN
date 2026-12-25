@@ -1,0 +1,365 @@
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+import 'app_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for Persian (`fa`).
+class AppLocalizationsFa extends AppLocalizations {
+  AppLocalizationsFa([String locale = 'fa']) : super(locale);
+
+  @override
+  String get appTitle => 'NexVPN';
+
+  @override
+  String get protocolName => 'پروکسی HTTPS';
+
+  @override
+  String get signInTitle => 'خوش آمدید';
+
+  @override
+  String get signInSubtitle => 'با حساب Windscribe خود وارد شوید.';
+
+  @override
+  String get usernameLabel => 'نام کاربری';
+
+  @override
+  String get usernameHint => 'نام کاربری Windscribe';
+
+  @override
+  String get passwordLabel => 'گذرواژه';
+
+  @override
+  String get passwordHint => 'گذرواژه';
+
+  @override
+  String get twoFactorLabel => 'کد تأیید دو مرحله‌ای';
+
+  @override
+  String get twoFactorHint => 'کد ۶ رقمی';
+
+  @override
+  String get twoFactorHelp => 'کد برنامه احراز هویت را وارد کنید.';
+
+  @override
+  String get signInButton => 'ورود';
+
+  @override
+  String get signingIn => 'در حال ورود...';
+
+  @override
+  String get captchaTitle => 'تأیید هویت انسانی';
+
+  @override
+  String get captchaHint => 'قطعه معما را به جای درست بکشید.';
+
+  @override
+  String get captchaVerify => 'تأیید و ورود';
+
+  @override
+  String get captchaRequired => 'Windscribe یک بررسی انسانی خواسته است.';
+
+  @override
+  String get cancel => 'لغو';
+
+  @override
+  String get errorNetwork =>
+      'ارتباط با Windscribe برقرار نشد. اتصال را بررسی کنید.';
+
+  @override
+  String get errorTimeout => 'درخواست منقضی شد. دوباره تلاش کنید.';
+
+  @override
+  String get errorInvalidCredentials => 'نام کاربری یا گذرواژه نادرست است.';
+
+  @override
+  String get errorRateLimited =>
+      'تعداد تلاش‌های ناموفق زیاد است. کمی صبر کنید.';
+
+  @override
+  String get errorSessionInvalid => 'نشست دیگر معتبر نیست. دوباره وارد شوید.';
+
+  @override
+  String get errorSessionExpired => 'نشست منقضی شد. دوباره وارد شوید.';
+
+  @override
+  String get errorNotAvailable => 'برای این نوع اتصال در دسترس نیست.';
+
+  @override
+  String get errorAccountSuspended => 'این حساب تعلیق شده است.';
+
+  @override
+  String get errorIpBlocked => 'فعالیت شبکه علامت‌گذاری شد. بعداً تلاش کنید.';
+
+  @override
+  String get errorAuthHashMissing => 'امضای درخواست رد شد.';
+
+  @override
+  String get errorSessionCreate => 'ساخت نشست کاربر ممکن نشد.';
+
+  @override
+  String get errorTwoFactorRequired => 'کد تأیید دو مرحله‌ای را وارد کنید.';
+
+  @override
+  String get errorTwoFactorInvalid => 'کد تأیید دو مرحله‌ای نادرست است.';
+
+  @override
+  String get errorCaptchaFailed =>
+      'بررسی انسانی پذیرفته نشد. دوباره تلاش کنید.';
+
+  @override
+  String get errorServerUnavailable =>
+      'هیچ سروری در دسترس نیست. فهرست را تازه کنید.';
+
+  @override
+  String get errorProxyAuthRequired => 'پروکسی اعتبارنامه‌ها را رد کرد.';
+
+  @override
+  String get errorTlsError => 'اتصال امن برقرار نشد. گواهی سرور معتبر نیست.';
+
+  @override
+  String get errorProbeTimeout => 'بررسی پروکسی منقضی شد.';
+
+  @override
+  String get errorProbeFailed => 'بررسی پروکسی ناموفق بود.';
+
+  @override
+  String get errorAdminRequired => 'برای تونل دسترسی مدیر لازم است.';
+
+  @override
+  String get errorWintunMissing => 'فایل WinTUN کنار هسته وجود ندارد.';
+
+  @override
+  String get errorCoreUnavailable => 'هسته VPN در این دستگاه در دسترس نیست.';
+
+  @override
+  String get errorCoreStartFailed => 'هسته VPN اجرا نشد.';
+
+  @override
+  String get errorStorage => 'دسترسی به حافظه امن ممکن نیست.';
+
+  @override
+  String get errorUnknown => 'خطایی رخ داد.';
+
+  @override
+  String get stateNotConnected => 'قطع';
+
+  @override
+  String get stateConnecting => 'در حال اتصال...';
+
+  @override
+  String get stateConnected => 'متصل';
+
+  @override
+  String get stateSwitching => 'در حال تغییر...';
+
+  @override
+  String get stateDisconnecting => 'در حال قطع...';
+
+  @override
+  String get stateError => 'اتصال ناموفق';
+
+  @override
+  String get orbConnect => 'اتصال';
+
+  @override
+  String get orbDisconnect => 'قطع';
+
+  @override
+  String get orbBusy => 'صبر کنید';
+
+  @override
+  String get statusProbing => 'بررسی مسیر پروکسی...';
+
+  @override
+  String get connectionDetails => 'جزئیات اتصال';
+
+  @override
+  String get proxyProbe => 'بررسی مسیر پروکسی';
+
+  @override
+  String get probeNotRun => 'هنوز بررسی نشده';
+
+  @override
+  String get probeOk => 'موفق';
+
+  @override
+  String get probeFailedLabel => 'ناموفق';
+
+  @override
+  String probeRttMs(int ms) {
+    return '$ms میلی‌ثانیه';
+  }
+
+  @override
+  String get runProbe => 'بررسی کنید';
+
+  @override
+  String get activeServer => 'سرور فعال';
+
+  @override
+  String get chooseServer => 'انتخاب سرور';
+
+  @override
+  String get bestLocation => 'بهترین موقعیت';
+
+  @override
+  String get bestLocationSubtitle =>
+      'بگذارید Windscribe نزدیک‌ترین سرور را انتخاب کند.';
+
+  @override
+  String get serverFreeTag => 'رایگان';
+
+  @override
+  String get serverProTag => 'حرفه‌ای';
+
+  @override
+  String get serverLockedHint => 'برای حساب رایگان قفل است';
+
+  @override
+  String get navConnect => 'اتصال';
+
+  @override
+  String get navServers => 'سرورها';
+
+  @override
+  String get navSettings => 'تنظیمات';
+
+  @override
+  String get serversTitle => 'سرورها';
+
+  @override
+  String get serversSearchHint => 'جستجوی کشور یا شهر';
+
+  @override
+  String get filterAll => 'همه';
+
+  @override
+  String get filterFree => 'رایگان';
+
+  @override
+  String get filterPro => 'حرفه‌ای';
+
+  @override
+  String get serversEmpty => 'سروری با جستجوی شما مطابقت ندارد.';
+
+  @override
+  String get serversLoading => 'در حال بارگذاری سرورها...';
+
+  @override
+  String get serversError => 'بارگذاری فهرست سرورها ممکن نشد.';
+
+  @override
+  String get retry => 'تلاش دوباره';
+
+  @override
+  String get selectedServer => 'سرور انتخاب‌شده';
+
+  @override
+  String get switchServer => 'تغییر سرور';
+
+  @override
+  String get connectToServer => 'اتصال';
+
+  @override
+  String get settingsTitle => 'تنظیمات';
+
+  @override
+  String get accountSection => 'حساب';
+
+  @override
+  String get planFree => 'رایگان';
+
+  @override
+  String get planPro => 'حرفه‌ای';
+
+  @override
+  String get accountStatusActive => 'فعال';
+
+  @override
+  String get accountStatusExpired => 'پایان داده یا منقضی';
+
+  @override
+  String get accountStatusSuspended => 'تعلیق‌شده';
+
+  @override
+  String get sessionSecured => 'نشست در حافظه امن سیستم نگهداری می‌شود';
+
+  @override
+  String get dataUsed => 'داده مصرف‌شده';
+
+  @override
+  String get unlimited => 'نامحدود';
+
+  @override
+  String quotaOf(String used, String max) {
+    return '$used از $max';
+  }
+
+  @override
+  String get signOut => 'خروج';
+
+  @override
+  String get appearance => 'ظاهر';
+
+  @override
+  String get theme => 'پوسته';
+
+  @override
+  String get themeSystem => 'سیستم';
+
+  @override
+  String get themeLight => 'روشن';
+
+  @override
+  String get themeDark => 'تیره';
+
+  @override
+  String get language => 'زبان';
+
+  @override
+  String get languageEnglish => 'English';
+
+  @override
+  String get languagePersian => 'فارسی';
+
+  @override
+  String get diagnostics => 'عیب‌یابی';
+
+  @override
+  String get logsTitle => 'گزارش‌های پاک‌شده';
+
+  @override
+  String get logsEmpty => 'هنوز گزارشی نیست.';
+
+  @override
+  String get copyLogs => 'کپی گزارش‌ها';
+
+  @override
+  String get logsCopied => 'گزارش‌ها کپی شد.';
+
+  @override
+  String get redactedNote =>
+      'توکن‌ها، گذرواژه‌ها و هدرهای احراز هویت حذف می‌شوند.';
+
+  @override
+  String get about => 'درباره';
+
+  @override
+  String versionLabel(String version) {
+    return 'نسخه $version';
+  }
+
+  @override
+  String get licenseLabel => 'مجوز: GPL-3.0-or-later';
+
+  @override
+  String get unofficialNote => 'کلاینت غیررسمی. وابسته به Windscribe نیست.';
+
+  @override
+  String get adminHint =>
+      'NexVPN را با دسترسی مدیر اجرا کنید تا هسته بتواند رابط WinTUN بسازد.';
+
+  @override
+  String get probeTargetLabel => 'هدف بررسی';
+}

@@ -1,0 +1,41 @@
+name: nexvpn
+description: "NexVPN - independent Windscribe HTTPS Proxy client (unofficial)."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_riverpod: ^3.4.0
+  dio: ^5.11.0
+  crypto: ^3.0.7
+  flutter_secure_storage: ^11.2.0
+  shared_preferences: ^2.5.5
+  path_provider: ^2.1.6
+  package_info_plus: ^10.2.2
+  window_manager: ^0.5.0
+  tray_manager: ^0.5.3
+  intl: any
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  generate: true
+  assets:
+    - assets/fonts/
+  fonts:
+    - family: Vazirmatn
+      fonts:
+        - asset: assets/fonts/Vazirmatn-Regular.ttf
+        - asset: assets/fonts/Vazirmatn-Bold.ttf
+          weight: 700
