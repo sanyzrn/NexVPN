@@ -2,7 +2,7 @@
 ; Build the app first with scripts\build_windows.ps1, then compile this file
 ; (scripts\build_windows.ps1 -Installer does both).
 #define MyAppName "NexVPN"
-#define MyAppVersion "0.2.1"
+#define MyAppVersion "0.2.2"
 #define MyAppPublisher "NexVPN contributors"
 #define MyAppExeName "nexvpn.exe"
 #define MyCoreExeName "singbox-core.exe"
