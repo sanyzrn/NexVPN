@@ -8,6 +8,7 @@ import (
 	"time"
 
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 )
 
 func TestSlotPreservesProxyAndRejectsLateCommit(t *testing.T) {
@@ -110,6 +111,15 @@ func TestStagedSiblingPoolRequiresLiveAcknowledgement(t *testing.T) {
 		if candidate.Tag() != "proxy" || candidate.Type() != "urltest" {
 			t.Fatal("wrong candidate group")
 		}
+		// Resolve member dependencies without initiating background URL tests.
+		for _, step := range adapter.ListStartStages {
+			if step == adapter.StartStateStarted {
+				break
+			}
+			if err := candidate.manager.Start(step, candidate.scope); err != nil {
+				t.Fatal(err)
+			}
+		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return r.stageLocked(s, initial, candidate, extractProxySpec(members), ProbeResult{OK: true, Status: ProbeOK}).ReloadID
@@ -126,4 +136,21 @@ func TestStagedSiblingPoolRequiresLiveAcknowledgement(t *testing.T) {
 		t.Fatal("commit was not single use")
 	}
 	defer s.live.scope.Close()
+}
+
+func TestDoHRejectsUnrelatedAnswers(t *testing.T) {
+	records := []dohJSONAnswer{
+		{Name: "other.invalid.", Type: 1, Data: "192.0.2.1"},
+		{Name: "edge.invalid.", Type: 1, Data: "10.0.0.1"},
+		{Name: "edge.invalid.", Type: 1, Data: "192.0.2.2"},
+		{Name: "Test.invalid.", Type: 5, Data: "EDGE.invalid."},
+	}
+	ips := proxyAnswers("test.invalid", records)
+	if len(ips) != 1 || ips[0].String() != "192.0.2.2" {
+		t.Fatal(ips)
+	}
+	records[2] = dohJSONAnswer{Name: "edge.invalid.", Type: 5, Data: "test.invalid"}
+	if len(proxyAnswers("test.invalid", records)) != 0 {
+		t.Fatal("cycle admitted")
+	}
 }

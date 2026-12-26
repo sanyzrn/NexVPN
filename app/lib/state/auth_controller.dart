@@ -89,7 +89,8 @@ class AuthNotifier extends Notifier<AuthState> {
   String? _pendingPassword;
   String? _pendingTwoFactorCode;
   bool _disposed = false;
-  bool _refreshInFlight = false;
+  int? _refreshGen;
+  bool get _refreshInFlight => _refreshGen == _authGen;
   int _authGen = 0;
   int _loginRevision = 0;
   DateTime? _lastAutoRefreshAttempt;
@@ -109,6 +110,7 @@ class AuthNotifier extends Notifier<AuthState> {
     _disposed = false;
     ref.onDispose(() {
       _disposed = true;
+      ++_authGen;
       _cancelRetry();
       _clearPending();
     });
@@ -154,6 +156,7 @@ class AuthNotifier extends Notifier<AuthState> {
 
   Future<void> _restore([int? expectedGen]) async {
     final gen = expectedGen ?? _authGen;
+    if (_disposed || gen != _authGen) return;
     final provider = ref.read(vpnProviderProvider);
     final store = ref.read(credentialStoreProvider);
     final logger = ref.read(loggerProvider);
@@ -182,9 +185,9 @@ class AuthNotifier extends Notifier<AuthState> {
         _set(const AuthState(restoring: true));
       }
 
-      _refreshInFlight = true;
+      _refreshGen = gen;
       final session = await provider.restoreSession();
-      _refreshInFlight = false;
+      if (_refreshGen == gen) _refreshGen = null;
       if (_disposed || gen != _authGen) return;
       if (session == null) {
         _cancelRetry();
@@ -205,7 +208,7 @@ class AuthNotifier extends Notifier<AuthState> {
         lastVerifiedAt: verified.lastVerifiedAt,
       ));
     } on AppError catch (err) {
-      _refreshInFlight = false;
+      if (_refreshGen == gen) _refreshGen = null;
       if (_disposed || gen != _authGen) return;
       if (_isRevokedOrUnusable(err.code)) {
         await _clearInvalidSession(err, accountKey: cached?.accountKey);
@@ -223,7 +226,7 @@ class AuthNotifier extends Notifier<AuthState> {
       ));
       _scheduleRetry();
     } catch (_) {
-      _refreshInFlight = false;
+      if (_refreshGen == gen) _refreshGen = null;
       if (_disposed || gen != _authGen) return;
       logger.warn('session restore failed transiently (network); preserving cached session');
       _set(AuthState(
@@ -238,6 +241,8 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   Future<void> _clearInvalidSession(AppError err, {String? accountKey}) async {
+    ++_authGen;
+    _set(const AuthState(busy: true));
     _cancelRetry();
     _retryAttempt = 0;
     final store = ref.read(credentialStoreProvider);
@@ -296,7 +301,7 @@ class AuthNotifier extends Notifier<AuthState> {
       return;
     }
 
-    _refreshInFlight = true;
+    _refreshGen = gen;
     final provider = ref.read(vpnProviderProvider);
     final store = ref.read(credentialStoreProvider);
     final logger = ref.read(loggerProvider);
@@ -338,7 +343,7 @@ class AuthNotifier extends Notifier<AuthState> {
       ));
       _scheduleRetry();
     } finally {
-      _refreshInFlight = false;
+      if (_refreshGen == gen) _refreshGen = null;
     }
   }
 
@@ -346,7 +351,7 @@ class AuthNotifier extends Notifier<AuthState> {
 
   Future<void> signIn(String username, String password) async {
     if (state.busy) return;
-    _authGen++;
+    final gen = ++_authGen;
     _cancelRetry();
     _pendingUsername = username;
     _pendingPassword = password;
@@ -368,6 +373,7 @@ class AuthNotifier extends Notifier<AuthState> {
           password: password,
         );
       } on AppError catch (err) {
+        if (_disposed || gen != _authGen) return;
         if (err.code == AppErrorCode.authTokenInvalid) {
           logger.warn('login token rejected (708); retrying once with a fresh token');
           result = await provider.startLogin(
@@ -378,17 +384,20 @@ class AuthNotifier extends Notifier<AuthState> {
           rethrow;
         }
       }
-      _applyLoginResult(result);
+      if (!_disposed && gen == _authGen) _applyLoginResult(result);
     } on AppError catch (err) {
+      if (_disposed || gen != _authGen) return;
       _clearPending();
       _set(const AuthState().copyWith(error: err));
     } catch (_) {
+      if (_disposed || gen != _authGen) return;
       _clearPending();
       _set(const AuthState().copyWith(error: const AppError(AppErrorCode.unknown)));
     }
   }
 
   Future<void> submitTwoFactor(String code) async {
+    final gen = _authGen;
     final username = _pendingUsername;
     final password = _pendingPassword;
     if (username == null || password == null || state.busy) return;
@@ -413,6 +422,7 @@ class AuthNotifier extends Notifier<AuthState> {
             twoFactorCode: cleanCode,
           );
         } on AppError catch (err) {
+          if (_disposed || gen != _authGen) return;
           // A consumed/expired secure_token returns 708; obtain a brand-new
           // login token once (never loop if the retry also fails or asks for CAPTCHA).
           if (err.code == AppErrorCode.authTokenInvalid) {
@@ -434,8 +444,9 @@ class AuthNotifier extends Notifier<AuthState> {
           twoFactorCode: cleanCode,
         );
       }
-      _applyLoginResult(result);
+      if (!_disposed && gen == _authGen) _applyLoginResult(result);
     } on AppError catch (err) {
+      if (_disposed || gen != _authGen) return;
       _set(state.copyWith(
         busy: false,
         clearToken: err.code == AppErrorCode.authTokenInvalid ||
@@ -445,6 +456,7 @@ class AuthNotifier extends Notifier<AuthState> {
         error: err,
       ));
     } catch (_) {
+      if (_disposed || gen != _authGen) return;
       _set(state.copyWith(
         busy: false,
         clearToken: true,
@@ -454,6 +466,7 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   Future<void> submitCaptcha(int solution, CaptchaTrail trail) async {
+    final gen = _authGen;
     final username = _pendingUsername;
     final password = _pendingPassword;
     if (username == null || password == null || state.busy) return;
@@ -474,6 +487,7 @@ class AuthNotifier extends Notifier<AuthState> {
           captchaTrail: trail,
         );
       } on AppError catch (err) {
+        if (_disposed || gen != _authGen) return;
         if (err.code == AppErrorCode.authTokenInvalid ||
             err.code == AppErrorCode.captchaFailed) {
           logger.warn('captcha submit failed (${err.code.name}); requesting fresh token once');
@@ -482,6 +496,7 @@ class AuthNotifier extends Notifier<AuthState> {
             password: password,
             twoFactorCode: pendingTwoFa,
           );
+          if (_disposed || gen != _authGen) return;
           if (retryResult.outcome == LoginOutcome.requiresCaptcha) {
             _set(AuthState(
               stage: LoginOutcome.requiresCaptcha,
@@ -496,8 +511,9 @@ class AuthNotifier extends Notifier<AuthState> {
           rethrow;
         }
       }
-      _applyLoginResult(result);
+      if (!_disposed && gen == _authGen) _applyLoginResult(result);
     } on AppError catch (err) {
+      if (_disposed || gen != _authGen) return;
       _set(state.copyWith(
         busy: false,
         clearToken: err.code == AppErrorCode.authTokenInvalid ||
@@ -507,6 +523,7 @@ class AuthNotifier extends Notifier<AuthState> {
         error: err,
       ));
     } catch (_) {
+      if (_disposed || gen != _authGen) return;
       _set(state.copyWith(
         busy: false,
         clearToken: true,
@@ -572,28 +589,29 @@ class AuthNotifier extends Notifier<AuthState> {
   /// transient network errors.
   Future<void> _postLoginRefresh(AuthSession initial) async {
     if (_disposed || _refreshInFlight) return;
+    final gen = _authGen;
     if (state.session?.sessionAuthHash != initial.sessionAuthHash) return;
-    _refreshInFlight = true;
+    _refreshGen = gen;
     final provider = ref.read(vpnProviderProvider);
     final store = ref.read(credentialStoreProvider);
     final logger = ref.read(loggerProvider);
     try {
       final refreshed = await provider.refreshSession(initial);
-      if (_disposed || state.session?.sessionAuthHash != initial.sessionAuthHash) return;
+      if (_disposed || gen != _authGen || state.session?.sessionAuthHash != initial.sessionAuthHash) return;
       final verified = refreshed.copyWith(
         lastVerifiedAt: refreshed.lastVerifiedAt ?? DateTime.now().toUtc(),
       );
       try {
         await store.writeCachedSession(verified);
       } catch (_) {}
-      if (_disposed || state.session?.sessionAuthHash != initial.sessionAuthHash) return;
+      if (_disposed || gen != _authGen || state.session?.sessionAuthHash != initial.sessionAuthHash) return;
       _set(AuthState(
         session: verified,
         lastVerifiedAt: verified.lastVerifiedAt,
         loginRevision: state.loginRevision,
       ));
     } on AppError catch (err) {
-      if (_disposed || state.session?.sessionAuthHash != initial.sessionAuthHash) return;
+      if (_disposed || gen != _authGen || state.session?.sessionAuthHash != initial.sessionAuthHash) return;
       if (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended) {
         await _clearInvalidSession(err, accountKey: initial.accountKey);
         return;
@@ -602,7 +620,7 @@ class AuthNotifier extends Notifier<AuthState> {
     } catch (_) {
       logger.warn('post-login account refresh failed transiently; keeping session');
     } finally {
-      _refreshInFlight = false;
+      if (_refreshGen == gen) _refreshGen = null;
     }
   }
 
@@ -611,6 +629,7 @@ class AuthNotifier extends Notifier<AuthState> {
     _cancelRetry();
     _retryAttempt = 0;
     final session = state.session;
+    _set(const AuthState(busy: true));
     final provider = ref.read(vpnProviderProvider);
     final store = ref.read(credentialStoreProvider);
     final cache = ref.read(serverCacheProvider);

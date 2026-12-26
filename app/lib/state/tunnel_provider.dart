@@ -1,5 +1,4 @@
 import 'dart:async';
-import '../engine/windows_tunnel_engine.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +12,7 @@ import '../engine/android_tunnel_engine.dart';
 import '../engine/autopilot.dart';
 import '../engine/latency_service.dart';
 import '../engine/tunnel_controller.dart';
+import '../engine/windows_tunnel_engine.dart';
 import 'auth_controller.dart';
 import 'latency_provider.dart';
 import 'providers.dart';
@@ -461,7 +461,8 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       }
       logger.info('replacement port=$port tested=${hosts.length} results=$counts ms=${watch.elapsedMilliseconds-start}');
       return valid.where((e) => e.state == HostLatencyState.unreachable &&
-          e.status != ProbeStatus.dnsError && e.status != ProbeStatus.tlsError)
+          e.status != ProbeStatus.dnsError && e.status != ProbeStatus.tlsError &&
+          e.status != ProbeStatus.proxyAuthRequired)
           .map((e) => e.host).toList();
     }
     final first = groups.take(6).map((g) => g[wave % g.length].hostname).toList();
@@ -534,6 +535,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
         final best = await provider
             .fetchBestLocation(session)
             .timeout(const Duration(milliseconds: 2500));
+        if (cancelled()) return false;
         if (best != null && best.dcId > 0) {
           apiBestDcId = best.dcId;
           unawaited(cache.writeCachedBestDcId(best.dcId, session: session));
@@ -571,6 +573,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       try {
         var creds = await store.readProxyCredentials() ??
             await provider.fetchProxyCredentials(session);
+        if (cancelled()) return false;
         logger.info('autopilot probing ${toProbe.length} candidate location(s) on port $primaryPort');
         var measured = await ref.read(latencyProberProvider).probeHosts(
               hosts: toProbe,
@@ -581,15 +584,17 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
               concurrency: 6,
               excludeTunIp: state.tunAddress,
             );
+        if (cancelled()) return false;
         if (measured.isNotEmpty && measured.every((e) => e.state == HostLatencyState.authError)) {
           logger.warn('autopilot probe returned 407; refreshing credentials once');
           creds = await provider.fetchProxyCredentials(session);
+          if (cancelled()) return false;
           measured = await ref.read(latencyProberProvider).probeHosts(
                 hosts: toProbe,
                 credentials: creds,
                 port: primaryPort,
                 timeoutMs: 4500,
-              isCancelled: cancelled,
+                isCancelled: cancelled,
                 concurrency: 6,
                 excludeTunIp: state.tunAddress,
               );
@@ -600,7 +605,8 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
           final retryHosts = measured
               .where((e) =>
                   e.state == HostLatencyState.unreachable &&
-                  e.status != ProbeStatus.dnsError && e.status != ProbeStatus.tlsError)
+                  e.status != ProbeStatus.dnsError && e.status != ProbeStatus.tlsError &&
+                  e.status != ProbeStatus.proxyAuthRequired)
               .map((e) => e.host)
               .toList(growable: false);
           if (retryHosts.isNotEmpty) {
@@ -610,7 +616,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
                   credentials: creds,
                   port: ports[1],
                   timeoutMs: 4500,
-              isCancelled: cancelled,
+                  isCancelled: cancelled,
                   concurrency: 6,
                   excludeTunIp: state.tunAddress,
                 );

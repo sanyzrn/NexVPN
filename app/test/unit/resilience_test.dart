@@ -136,7 +136,64 @@ class _SlowCatalog extends FakeVpnProvider {
   }
 }
 
+class _DelayedLogin extends FakeVpnProvider {
+  final login = Completer<LoginResult>();
+  @override
+  Future<LoginResult> startLogin({required String username, required String password, String? twoFactorCode}) =>
+      login.future;
+}
+
 void main() {
+  test('a cancelled login cannot restore credentials after its result arrives', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = InMemoryCredentialStore();
+    final api = _DelayedLogin();
+    final container = await makeContainer(
+      prefs: await SharedPreferences.getInstance(), provider: api, store: store,
+    );
+    addTearDown(container.dispose);
+    final auth = container.read(authProvider.notifier);
+    final pending = auth.signIn('test', 'test');
+    auth.cancelChallenge();
+    api.login.complete(const LoginResult(outcome: LoginOutcome.authenticated, session: testSession));
+    await pending;
+    expect(container.read(authProvider).session, isNull);
+    expect(await store.readSessionAuthHash(), isNull);
+  });
+
+  test('late Windscribe account and proxy responses cannot overwrite a new account', () async {
+    final store = InMemoryCredentialStore();
+    await store.writeCachedSession(testSession);
+    await store.writeProxyCredentials(testCredentials);
+    final gate = Completer<void>();
+    final client = WindscribeApiClient(dio: Dio()..httpClientAdapter = FakeAdapter((req) async {
+      await gate.future;
+      return req.uri.path.endsWith('/Session')
+          ? jsonResponse({'data': {...testSession.toJson(), 'is_premium': 0}})
+          : jsonResponse({'data':{'username':'dQ==', 'password':'cA=='}});
+    }));
+    final api = WindscribeProvider(client: client, store: store);
+    final account = api.refreshSession(testSession);
+    final creds = api.fetchProxyCredentials(testSession);
+    await store.writeCachedSession(AuthSession.fromJson({...testSession.toJson(), 'session_auth_hash':'new'})!);
+    gate.complete();
+    await account;
+    await creds;
+    expect((await store.readCachedSession())?.sessionAuthHash, 'new');
+    expect(await store.readProxyCredentials(), isNull);
+  });
+
+  test('a malformed Session success cannot replace cached account metadata', () async {
+    final store = InMemoryCredentialStore();
+    await store.writeCachedSession(testSession);
+    final client = WindscribeApiClient(dio: Dio()..httpClientAdapter = FakeAdapter((_) async =>
+      jsonResponse({'data': <String, dynamic>{}})));
+    final api = WindscribeProvider(client: client, store: store);
+    await expectLater(api.restoreSession(), throwsA(isA<AppError>()
+        .having((e) => e.code, 'code', AppErrorCode.serverUnavailable)));
+    expect((await store.readCachedSession())?.username, testSession.username);
+  });
+
   test('all probes timing out still allow one permitted Autopilot DC', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();

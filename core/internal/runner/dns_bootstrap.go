@@ -169,6 +169,7 @@ func ClearProxyIPCache() {
 }
 
 type dohJSONAnswer struct {
+	Name string `json:"name"`
 	Type int    `json:"type"`
 	Data string `json:"data"`
 }
@@ -176,6 +177,37 @@ type dohJSONAnswer struct {
 type dohJSONResponse struct {
 	Status int             `json:"Status"`
 	Answer []dohJSONAnswer `json:"Answer"`
+}
+
+// Follow only the queried name's CNAME chain, independent of answer order.
+// Ignore unrelated A records, private addresses and cyclic aliases.
+func proxyAnswers(host string, answers []dohJSONAnswer) []netip.Addr {
+	normalize := func(v string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(v), ".")) }
+	name := normalize(host)
+	seen := map[string]bool{}
+	for depth := 0; depth <= 8 && name != "" && !seen[name]; depth++ {
+		seen[name] = true
+		var ips []netip.Addr
+		var alias string
+		for _, ans := range answers {
+			if normalize(ans.Name) != name {
+				continue
+			}
+			switch ans.Type {
+			case 5:
+				alias = normalize(ans.Data)
+			case 1:
+				if ip, err := netip.ParseAddr(strings.TrimSpace(ans.Data)); err == nil && !isDisallowedResolvedIP(ip) {
+					ips = append(ips, ip)
+				}
+			}
+		}
+		if len(ips) > 0 {
+			return ips
+		}
+		name = alias
+	}
+	return nil
 }
 
 func defaultDoHLookupIPv4(parent context.Context, host string) ([]netip.Addr, error) {
@@ -214,16 +246,7 @@ func defaultDoHLookupIPv4(parent context.Context, host string) ([]netip.Addr, er
 				ch <- res{err: err}
 				return
 			}
-			var ips []netip.Addr
-			for _, ans := range decoded.Answer {
-				if ans.Type != 1 {
-					continue
-				}
-				if addr, err := netip.ParseAddr(strings.TrimSpace(ans.Data)); err == nil && !isDisallowedResolvedIP(addr) {
-					ips = append(ips, addr.Unmap())
-				}
-			}
-			ch <- res{ips: ips}
+			ch <- res{ips: proxyAnswers(host, decoded.Answer)}
 		}(endpoint)
 	}
 	for i := 0; i < len(dohAResolvers); i++ {
@@ -307,8 +330,16 @@ func ResolveHostIPv4(parent context.Context, host string, timeout time.Duration)
 	if parent.Err() != nil {
 		return ""
 	}
-	cached, _ := LastKnownProxyIP(host)
-	return cached
+	knownIPsMu.RLock()
+	defer knownIPsMu.RUnlock()
+	if epoch != networkEpoch {
+		return ""
+	}
+	cached := knownIPs[host]
+	if nowFunc().Before(cached.discardAt) {
+		return cached.ip
+	}
+	return ""
 }
 
 // ResolveProxyHosts pre-resolves HTTP proxy outbound hostnames to IPv4

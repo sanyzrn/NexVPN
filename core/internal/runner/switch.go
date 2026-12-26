@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
@@ -64,8 +65,13 @@ func (s *proxySlot) prepare(members []option.Outbound) (*pool, error) {
 	reg := outbound.NewRegistry()
 	protocolhttp.RegisterOutbound(reg)
 	group.RegisterURLTest(reg)
-	manager := outbound.NewManager(reg, service.FromContext[adapter.EndpointManager](s.ctx), "proxy")
-	ctx := service.ContextWith[adapter.OutboundManager](service.ExtendContext(s.ctx), manager)
+	// sing-box routes lifecycle-capable outbounds through StartEndpoint.
+	// Give each pool a private endpoint scope so a discarded group cannot
+	// retain callbacks or credentials until the whole TUN shuts down.
+	endpoints := endpoint.NewManager(endpoint.NewRegistry())
+	manager := outbound.NewManager(reg, endpoints, "proxy")
+	ctx := service.ContextWith[adapter.EndpointManager](service.ExtendContext(s.ctx), endpoints)
+	ctx = service.ContextWith[adapter.OutboundManager](ctx, manager)
 	scope := adapter.NewScope(ctx, s.logger)
 	success := false
 	defer func() {
@@ -73,6 +79,9 @@ func (s *proxySlot) prepare(members []option.Outbound) (*pool, error) {
 			_ = scope.Close()
 		}
 	}()
+	if err := endpoints.Start(adapter.StartStateInitialize, scope); err != nil {
+		return nil, err
+	}
 	valid := map[string]bool{}
 	for _, ob := range members {
 		if ob.Type != "http" {

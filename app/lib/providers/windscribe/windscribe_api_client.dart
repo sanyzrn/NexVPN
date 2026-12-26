@@ -431,13 +431,13 @@ class WindscribeApiClient {
           throw const AppError(AppErrorCode.unknown, detail: 'redirect rejected');
         }
         if (status == 429) _rateLimited(limitKey, response.headers);
-        final decoded = _tryDecode(response.data);
-        if (decoded != null) {
-          _throwIfApiError(decoded);
-        }
         if (status >= 500) {
           lastApiError = AppError(AppErrorCode.serverUnavailable, detail: 'HTTP $status');
           return (null, allowFailover);
+        }
+        final decoded = _tryDecode(response.data);
+        if (decoded != null) {
+          _throwIfApiError(decoded);
         }
         final map = decoded ?? _decodeBody(response.data);
         if (status >= 400) {
@@ -455,6 +455,11 @@ class WindscribeApiClient {
         }
         if (status == 429) _rateLimited(limitKey, err.response!.headers);
         if (err.response != null) {
+          final statusCode = status ?? 0;
+          if (statusCode >= 500) {
+            lastApiError = AppError(AppErrorCode.serverUnavailable, detail: 'HTTP $statusCode');
+            return (null, allowFailover);
+          }
           final map = _tryDecode(err.response?.data);
           if (map != null) {
             try {
@@ -462,11 +467,6 @@ class WindscribeApiClient {
             } on AppError {
               rethrow;
             }
-          }
-          final statusCode = status ?? 0;
-          if (statusCode >= 500) {
-            lastApiError = AppError(AppErrorCode.serverUnavailable, detail: 'HTTP $statusCode');
-            return (null, allowFailover);
           }
           lastApiError = AppError(AppErrorCode.unknown, detail: 'HTTP $statusCode');
           return (null, false);

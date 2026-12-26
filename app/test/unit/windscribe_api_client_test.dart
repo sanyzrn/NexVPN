@@ -217,6 +217,15 @@ void main() {
       expect(captchaErr.code, AppErrorCode.captchaFailed);
     });
 
+    test('HTTP 503 cannot revoke a session via an embedded error code', () async {
+      final adapter = FakeAdapter((options) async => options.uri.host == 'api.windscribe.com'
+          ? jsonResponse({'errorCode': 701}, statusCode: 503)
+          : jsonResponse({'data': {'username': 'tester'}}));
+      final client = WindscribeApiClient(dio: Dio()..httpClientAdapter = adapter);
+      await client.getSession('hash');
+      expect(adapter.requests, hasLength(2));
+    });
+
     test('HTTP 503 on GET fails over to backup host without fatal error', () async {
       final adapter = FakeAdapter((options) async {
         if (options.uri.host == 'api.windscribe.com') {
