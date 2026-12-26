@@ -647,7 +647,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     final service = ref.read(secondary ? otherVpnProvider : vpnProviderProvider);
     final session = ref.read(secondary ? otherAuthProvider : authProvider).session;
     if (session == null || !session.isActive || session.accountKey != entry.account ||
-        service.providerId != entry.service || session.providerId != entry.service) return false;
+        service.providerId != entry.service || session.providerId != entry.service) { return false; }
     final group = ref.read(secondary ? otherServersProvider : serversStateProvider).nodes
         .where((n) => !n.locked && n.dcId == entry.node.dcId).toList();
     final selected = group.where((n) => n.hostname == entry.node.hostname && n.port == entry.node.port).firstOrNull;
@@ -668,14 +668,14 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     final current = controller.snapshot;
     final best = ref.read(fastestProvider);
     if (best == null || current.state != TunnelState.connected || current.rttMs == null ||
-        best.ms >= current.rttMs! || current.activeHost == best.entry.node.hostname) return false;
+        best.ms >= current.rttMs! || current.activeHost == best.entry.node.hostname) { return false; }
     final intent = ++_intent;
     final epoch = controller.networkEpoch;
     final secondary = best.entry.service != controller.serviceId;
     final service = ref.read(secondary ? otherVpnProvider : vpnProviderProvider);
     final session = ref.read(secondary ? otherAuthProvider : authProvider).session;
     if (session == null || !session.isActive || session.providerId != service.providerId ||
-        session.accountKey != best.entry.account) return false;
+        session.accountKey != best.entry.account) { return false; }
     final sample = ref.read(secondary ? otherLatencyProvider : latencyProvider).byHost[best.entry.node.hostname];
     if (sample?.port == null || !sample!.isFresh()) return false;
     bool cancelled() => _disposed || intent != _intent || epoch != controller.networkEpoch ||
@@ -694,7 +694,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       if (hit.state != HostLatencyState.reachable || (hit.rttMs ?? 0) <= 0 || !hit.isFresh()) return false;
       final live = await controller.probeNow(detailed: false);
       if (cancelled() || live?.ok != true || (live?.rttMs ?? 0) <= hit.rttMs!) return false;
-      return connectEntry(best.entry);
+      return await connectEntry(best.entry);
     } catch (_) {
       return false;
     }

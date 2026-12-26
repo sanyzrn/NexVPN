@@ -31,8 +31,8 @@ class FirefoxConfigBuilder {
     bool includeTun = true,
   }) {
     final token = bearerToken.trim();
-    if (token.isEmpty || token.contains(RegExp(r'\s'))) {
-      throw ArgumentError.value(bearerToken, 'bearerToken', 'A valid proxy bearer token is required.');
+    if (token.isEmpty || token.length > 8192 || token != bearerToken || token.codeUnits.any((c) => c < 33 || c > 126)) {
+      throw ArgumentError('A valid proxy bearer token is required.');
     }
     if (!FirefoxConstants.supportedPorts.contains(port)) {
       throw ArgumentError.value(port, 'port', 'Only Firefox proxy ports 443 and 2499 are supported.');

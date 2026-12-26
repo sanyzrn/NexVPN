@@ -448,7 +448,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
           child: NexRibbonConnectButton(
             state: state,
             isCancelling: tunnel.isCancelling,
-            canCancel: tunnel.canCancel,
+            canCancel: tunnel.canCancel && !tunnel.requiresDisconnect,
             title: buttonTitle,
             subtitle: buttonSubtitle,
             trailingLabel: trailingLabel,
@@ -920,7 +920,7 @@ class _FastestSwitchState extends ConsumerState<_FastestSwitch> {
     final best = ref.watch(fastestProvider);
     final live = ref.watch(tunnelProvider);
     if (best == null || live.rttMs == null || best.ms >= live.rttMs! ||
-        best.entry.node.hostname == live.activeHost) return const SizedBox.shrink();
+        best.entry.node.hostname == live.activeHost) { return const SizedBox.shrink(); }
     return Padding(
       padding: const EdgeInsets.only(top: 6),
       child: FilledButton.tonalIcon(

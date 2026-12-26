@@ -271,7 +271,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
     final serversState = ref.watch(serversStateProvider);
     final tunnel = ref.watch(tunnelProvider);
     final other = ref.watch(otherServersProvider);
-    final entries = ref.watch(catalogProvider);
+    final catalogEntries = ref.watch(catalogProvider);
     final favorites = ref.watch(favoritesProvider);
     final latency = ref.watch(combinedLatencyProvider);
     if (!identical(_otherSwept, other.nodes) && other.nodes.isNotEmpty && !tunnel.isBusy && !_refreshingAndPinging) {
@@ -286,7 +286,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
 
     // Only show servers unlocked for this account (Free sees its ~15 allowed
     // locations; Pro sees all unlocked locations — no redundant filter tabs).
-    final unlockedNodes = [for (final e in entries)
+    final unlockedNodes = [for (final e in catalogEntries)
       if (!_favoritesOnly || favorites.contains(e.favoriteKey)) e.display];
     final active = ref.watch(activeProviderIdProvider);
     final activeDcId = tunnel.state == TunnelState.connected ||
@@ -447,7 +447,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
               ],
               Builder(
                 builder: (context) {
-                  if ((serversState.isLoading || other.isLoading) && entries.isEmpty) {
+                  if ((serversState.isLoading || other.isLoading) && catalogEntries.isEmpty) {
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 28),
                       child: Center(
@@ -465,7 +465,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
                       ),
                     );
                   }
-                  if (entries.isEmpty && serversState.error != null) {
+                  if (catalogEntries.isEmpty && serversState.error != null) {
                     return Column(
                       children: [
                         ErrorBanner(

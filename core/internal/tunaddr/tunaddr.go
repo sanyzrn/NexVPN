@@ -3,6 +3,7 @@
 package tunaddr
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,7 @@ func CollectHostPrefixes() ([]netip.Prefix, error) {
 	seen := make(map[netip.Prefix]struct{})
 	var out []netip.Prefix
 	add := func(p netip.Prefix) {
-		if !p.IsValid() || !p.Addr().Is4() {
+		if !p.IsValid() {
 			return
 		}
 		p = p.Masked()
@@ -55,6 +56,9 @@ func CollectHostPrefixes() ([]netip.Prefix, error) {
 				case *net.IPNet:
 					ip4 := v.IP.To4()
 					if ip4 == nil {
+						if p6, err := netip.ParsePrefix(v.String()); err == nil && p6.Addr().Is6() {
+							add(p6)
+						}
 						continue
 					}
 					ones, bits := v.Mask.Size()
@@ -198,6 +202,31 @@ func Select(preferred string, occupied []netip.Prefix, excluded []netip.Prefix) 
 	return Selection{}, errors.New("no collision-free IPv4 /30 TUN subnet available")
 }
 
+// Avoid the fixed ULA used by many sing-box clients. Each Windows start
+// (including a retry after an address collision) gets a new local /48.
+func freshULA(occupied []netip.Prefix) (string, error) {
+	for attempt := 0; attempt < 16; attempt++ {
+		var raw [16]byte
+		raw[0], raw[15] = 0xfd, 1
+		if _, err := rand.Read(raw[1:6]); err != nil {
+			return "", err
+		}
+		host := netip.AddrFrom16(raw)
+		network := netip.PrefixFrom(host, 48)
+		free := true
+		for _, prefix := range occupied {
+			if prefix.Bits() > 1 && network.Overlaps(prefix) {
+				free = false
+				break
+			}
+		}
+		if free {
+			return netip.PrefixFrom(host, 126).String(), nil
+		}
+	}
+	return "", errors.New("no collision-free IPv6 TUN subnet available")
+}
+
 // RewriteTunConfig replaces the first IPv4 address of any "tun" inbound with a
 // collision-free /30 selected against occupied and excluded prefixes.
 // Returns the original JSON unchanged if no tun inbound exists.
@@ -244,6 +273,14 @@ func RewriteTunConfig(configJSON string, occupied []netip.Prefix, excluded []net
 		sel, err := Select(preferred, occupied, excluded)
 		if err != nil {
 			return "", nil, err
+		}
+		if runtime.GOOS == "windows" && len(keepOther) != 0 {
+			v6, err := freshULA(occupied)
+			if err != nil {
+				return "", nil, err
+			}
+			keepOther = []string{v6}
+			sel.Replaced = true
 		}
 		chosen = &sel
 		updated := make([]string, 0, 1+len(keepOther))

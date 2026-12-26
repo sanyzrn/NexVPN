@@ -198,7 +198,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
     if (targets.isEmpty) return;
 
     final gen = ++_sweepGen;
-    ProxyCredentials? creds;
+    final ProxyCredentials creds;
     final store = ref.read(credentialStoreProvider);
     try {
       final cached = await store.readProxyCredentials(provider: session.providerId);
@@ -214,7 +214,6 @@ class LatencyNotifier extends Notifier<LatencyState> {
     } catch (_) {
       return;
     }
-    if (creds == null) return;
     if (_disposed || gen != _sweepGen) return;
 
     final nextMap = Map<String, HostLatencyEntry>.from(state.byHost);

@@ -62,7 +62,7 @@ func relayViaInstalledService() (handled bool, exitCode int) {
 		return false, 0
 	}
 	pongLine, err := readLineWithTimeout(pipeHandle, 1500*time.Millisecond)
-	if err != nil || !strings.Contains(pongLine, `"pong"`) || !strings.Contains(pongLine, "verified-reload-v2") {
+	if err != nil || !strings.Contains(pongLine, `"pong"`) || !strings.Contains(pongLine, "verified-reload-v3") {
 		return false, 0
 	}
 
@@ -430,7 +430,7 @@ func serveServiceSession(
 		line, err := reader.ReadString('\n')
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "ping" {
-			sendEvent(event{Event: "pong", Message: appVersionString + " verified-reload-v2"})
+			sendEvent(event{Event: "pong", Message: appVersionString + " verified-reload-v3"})
 			continue
 		}
 		if trimmed != "" {
@@ -489,7 +489,7 @@ func serveServiceSession(
 			trimmed := strings.TrimSpace(line)
 			if trimmed != "" {
 				if trimmed == "ping" {
-					emit(event{Event: "pong", Message: appVersionString + " verified-reload-v2"})
+					emit(event{Event: "pong", Message: appVersionString + " verified-reload-v3"})
 				} else if shouldStop := handleCommandWithPolicy(rn, trimmed, true); shouldStop {
 					requestStop("command")
 					return

@@ -146,3 +146,17 @@ func TestCollectHostPrefixesWorksOnLiveHost(t *testing.T) {
 	}
 	t.Logf("collected %d host/route prefixes; selected %s (replaced=%v)", len(prefixes), sel.Selected, sel.Replaced)
 }
+
+func TestULASkipsOccupiedSpace(t *testing.T) {
+	if _, err := freshULA([]netip.Prefix{mustPrefix("fd00::/8")}); err == nil {
+		t.Fatal("covered ULA pool must fail closed")
+	}
+	host, err := freshULA([]netip.Prefix{mustPrefix("::/0"), mustPrefix("fdfe:dcba:9876::/48")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := mustPrefix(host)
+	if p.Bits() != 126 || !p.Addr().IsPrivate() || p.Overlaps(mustPrefix("fdfe:dcba:9876::/48")) {
+		t.Fatal(host)
+	}
+}
