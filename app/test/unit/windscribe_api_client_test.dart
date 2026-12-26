@@ -276,10 +276,40 @@ void main() {
       expect(adapter.requests.length, 2);
     });
 
+    test('429 pauses API across domains until Retry-After', () async {
+      var now = DateTime.utc(2026);
+      final adapter = FakeAdapter((_) async => ResponseBody.fromString(
+          'busy', 429, headers: {'retry-after': ['45']}));
+      final client = WindscribeApiClient(dio: Dio()..httpClientAdapter = adapter, now: () => now);
+      for (final second in [0, 44, 45]) {
+        now = DateTime.utc(2026).add(Duration(seconds: second));
+        await expectLater(client.getSession('hash'), throwsA(isA<AppError>()
+          .having((e) => e.code, 'code', AppErrorCode.rateLimited)));
+        expect(adapter.requests.length, second == 45 ? 2 : 1);
+      }
+    });
+
+    test('ambiguous connection error does not replay login', () async {
+      final adapter = FakeAdapter((options) async => throw transportError(options));
+      final client = WindscribeApiClient(dio: Dio()..httpClientAdapter = adapter);
+      await expectLater(client.loginToken(username: 'u', password: 'p'), throwsA(isA<AppError>()));
+      expect(adapter.requests, hasLength(1));
+    });
+
+    test('two HTML 503s reach validated discovery for GET', () async {
+      final adapter = FakeAdapter((options) async => options.uri.host == 'api.ws-dynamic.org'
+          ? jsonResponse({'data': {'username': 'tester', 'session_auth_hash': 'hash'}})
+          : ResponseBody.fromString('<html>', 503, headers: {'content-type': ['application/json']}));
+      final client = WindscribeApiClient(dio: Dio()..httpClientAdapter = adapter,
+          dynamicDomainResolver: () async => 'ws-dynamic.org');
+      await client.getSession('hash');
+      expect(adapter.requests, hasLength(3));
+    });
+
     test('POST login fails over on pre-send connection error and remembers working domain', () async {
       final adapter = FakeAdapter((options) async {
         if (options.uri.host == 'api.windscribe.com') {
-          throw transportError(options, type: DioExceptionType.connectionError);
+          throw transportError(options, type: DioExceptionType.connectionTimeout);
         }
         return jsonResponse(<String, dynamic>{
           'data': <String, dynamic>{'token': 'tok-backup'},
@@ -318,7 +348,7 @@ void main() {
         return jsonResponse(<String, dynamic>{
           'Status': 0,
           'Answer': <Map<String, dynamic>>[
-            <String, dynamic>{'type': 16, 'data': '"ws-dynamic.org"'},
+            <String, dynamic>{'name': 'dynamic-api-host.windscribe.com.', 'type': 16, 'data': '"ws-dynamic.org"'},
           ],
         });
       });

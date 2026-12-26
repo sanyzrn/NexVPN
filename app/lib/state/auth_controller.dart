@@ -106,6 +106,7 @@ class AuthNotifier extends Notifier<AuthState> {
 
   @override
   AuthState build() {
+    _disposed = false;
     ref.onDispose(() {
       _disposed = true;
       _cancelRetry();
@@ -197,7 +198,8 @@ class AuthNotifier extends Notifier<AuthState> {
       try {
         await store.writeCachedSession(verified);
       } catch (_) {}
-      logger.info('session restored user=${verified.username}');
+      if (_disposed || gen != _authGen) return;
+      logger.info('session restored');
       _set(AuthState(
         session: verified,
         lastVerifiedAt: verified.lastVerifiedAt,
@@ -284,6 +286,7 @@ class AuthNotifier extends Notifier<AuthState> {
     }
     _lastAutoRefreshAttempt = now;
 
+    final gen = _authGen;
     final current = state.session;
     if (current == null) {
       // Legacy hash-only restore retry.
@@ -299,18 +302,22 @@ class AuthNotifier extends Notifier<AuthState> {
     final logger = ref.read(loggerProvider);
     try {
       final refreshed = await provider.refreshSession(current);
+      if (_disposed || gen != _authGen) return;
       final verified = refreshed.copyWith(lastVerifiedAt: refreshed.lastVerifiedAt ?? DateTime.now().toUtc());
       try {
         await store.writeCachedSession(verified);
       } catch (_) {}
+      if (_disposed || gen != _authGen) return;
       _cancelRetry();
       _retryAttempt = 0;
-      logger.info('session re-verified user=${verified.username}');
+      logger.info('session re-verified');
       _set(AuthState(
         session: verified,
+        loginRevision: state.loginRevision,
         lastVerifiedAt: verified.lastVerifiedAt,
       ));
     } on AppError catch (err) {
+      if (_disposed || gen != _authGen) return;
       if (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended) {
         await _clearInvalidSession(err, accountKey: current.accountKey);
         return;
@@ -323,6 +330,7 @@ class AuthNotifier extends Notifier<AuthState> {
       ));
       _scheduleRetry();
     } catch (_) {
+      if (_disposed || gen != _authGen) return;
       _set(state.copyWith(
         restoreFailed: true,
         sessionStale: true,
@@ -578,12 +586,14 @@ class AuthNotifier extends Notifier<AuthState> {
       try {
         await store.writeCachedSession(verified);
       } catch (_) {}
+      if (_disposed || state.session?.sessionAuthHash != initial.sessionAuthHash) return;
       _set(AuthState(
         session: verified,
         lastVerifiedAt: verified.lastVerifiedAt,
         loginRevision: state.loginRevision,
       ));
     } on AppError catch (err) {
+      if (_disposed || state.session?.sessionAuthHash != initial.sessionAuthHash) return;
       if (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended) {
         await _clearInvalidSession(err, accountKey: initial.accountKey);
         return;

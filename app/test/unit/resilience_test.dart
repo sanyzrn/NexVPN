@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nexvpn/core/domain/app_error.dart';
@@ -124,7 +125,64 @@ Future<ProviderContainer> makeContainer({
   );
 }
 
+class _SlowCatalog extends FakeVpnProvider {
+  final requests = <Completer<List<ServerNode>>>[];
+  @override
+  Future<List<ServerNode>> fetchServers(AuthSession session) {
+    final request = Completer<List<ServerNode>>();
+    requests.add(request);
+    return request.future;
+  }
+}
+
 void main() {
+  test('cold restore rebuild joins slow catalog and ignores late prior account', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final store = InMemoryCredentialStore();
+    await store.writeCachedSession(testSession);
+    final api = _SlowCatalog();
+    final container = await makeContainer(prefs: prefs, provider: api, store: store);
+    addTearDown(container.dispose);
+    container.listen(serversStateProvider, (_, _) {}, fireImmediately: true);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(container.read(serversStateProvider).isLoading, isTrue);
+    final old = container.read(serversStateProvider.notifier).ensureLoaded();
+    await container.pump();
+    expect(api.requests, hasLength(1));
+    api.session = AuthSession.fromJson({...testSession.toJson(),
+      'username': 'second', 'session_auth_hash': 'second-hash'})!;
+    await container.read(authProvider.notifier).signIn('second', 'password');
+    await container.pump();
+    expect(container.read(authProvider).session?.username, "second");
+    expect(container.read(serversStateProvider).isLoading, isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(api.requests, hasLength(2));
+    api.requests.last.complete([node(host: 'new.example.com')]);
+    await container.pump();
+    api.requests.first.complete([node(host: 'old.example.com')]);
+    expect(await old, isEmpty);
+    expect(container.read(serversStateProvider).nodes.single.hostname, 'new.example.com');
+    expect(ServerCatalogCache(prefs).readServers(testSession), isNull);
+  });
+
+  test('watch before restore without cache recovers after temporary API failure', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final store = InMemoryCredentialStore();
+    await store.writeCachedSession(testSession);
+    final api = _ConfigurableProvider(nodes: [node()])
+      ..serversError = const AppError(AppErrorCode.timeout);
+    final container = await makeContainer(prefs: prefs, provider: api, store: store);
+    addTearDown(container.dispose);
+    container.listen(serversStateProvider, (_, _) {}, fireImmediately: true);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(container.read(serversStateProvider).error?.code, AppErrorCode.timeout);
+    api.serversError = null;
+    await container.read(serversStateProvider.notifier).refreshIfStale();
+    expect(container.read(serversStateProvider).nodes, hasLength(1));
+  });
+
   test('offline startup keeps valid cached session, proxy creds, and cached servers', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final prefs = await SharedPreferences.getInstance();

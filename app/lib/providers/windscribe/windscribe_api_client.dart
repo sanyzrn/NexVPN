@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpDate;
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -26,7 +27,7 @@ import 'windscribe_models.dart';
 /// - no redirects (`followRedirects: false`, `maxRedirects: 0`)
 /// - HTTPS only, strict system-CA TLS validation (never bypassed)
 /// - bounded timeouts; non-idempotent POST calls only fail over on
-///   pre-transmission errors (`connectionError`, `connectionTimeout`,
+///   pre-transmission errors (`connectionTimeout`,
 ///   `badCertificate`), never on `receiveTimeout`/`sendTimeout`
 class WindscribeApiClient {
   WindscribeApiClient({
@@ -50,6 +51,24 @@ class WindscribeApiClient {
   RedactedLogger? logger;
 
   String? _workingBaseDomain;
+  DateTime? _workingUntil;
+  int _networkEpoch = 0;
+  final _retryAfter = <String, DateTime>{};
+
+  Never _rateLimited(String key, Headers headers) {
+    final raw = headers['retry-after']?.first.trim() ?? '';
+    final now = _now();
+    DateTime until;
+    try {
+      final seconds = int.tryParse(raw);
+      until = seconds == null ? HttpDate.parse(raw) :
+          now.add(Duration(seconds: seconds.clamp(1, 86400)));
+    } catch (_) {
+      until = now.add(const Duration(seconds: 30));
+    }
+    _retryAfter[key] = until;
+    throw const AppError(AppErrorCode.rateLimited);
+  }
   String? _dynamicBaseDomain;
   DateTime? _dynamicExpiresAt;
   Future<String?>? _inFlightDiscovery;
@@ -94,6 +113,10 @@ class WindscribeApiClient {
   }
 
   void resetWorkingDomain() {
+    _networkEpoch++;
+    _inFlightDiscovery = null;
+    _dynamicBaseDomain = null;
+    _dynamicExpiresAt = null;
     _workingBaseDomain = null;
   }
 
@@ -228,7 +251,7 @@ class WindscribeApiClient {
     final inFlight = _inFlightDiscovery;
     if (inFlight != null) return inFlight;
 
-    final future = _runDynamicDiscovery();
+    final future = _runDynamicDiscovery(_networkEpoch);
     _inFlightDiscovery = future;
     try {
       return await future;
@@ -239,7 +262,7 @@ class WindscribeApiClient {
     }
   }
 
-  Future<String?> _runDynamicDiscovery() async {
+  Future<String?> _runDynamicDiscovery(int epoch) async {
     String? raw;
     if (_dynamicDomainResolver != null) {
       try {
@@ -247,6 +270,7 @@ class WindscribeApiClient {
       } catch (_) {
         raw = null;
       }
+      if (epoch != _networkEpoch) return null;
       final valid = validateDynamicBaseDomain(raw);
       if (valid != null) {
         _dynamicBaseDomain = valid;
@@ -302,7 +326,9 @@ class WindscribeApiClient {
               if (ans is! Map) continue;
               final type = (ans['type'] as num?)?.toInt();
               // DNS TXT record type is 16.
-              if (type != null && type != 16) continue;
+              if (type != 16 || map?['Status'] != 0) continue;
+              final owner = ans['name']?.toString().toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+              if (owner != WindscribeConstants.dynamicApiTxtRecord) continue;
               final valid = validateDynamicBaseDomain(ans['data']?.toString());
               if (valid != null) {
                 finish(valid);
@@ -324,6 +350,7 @@ class WindscribeApiClient {
         return null;
       },
     );
+    if (epoch != _networkEpoch) return null;
     if (discovered != null) {
       _dynamicBaseDomain = discovered;
       _dynamicExpiresAt = _now().add(WindscribeConstants.dynamicDomainTtl);
@@ -337,27 +364,9 @@ class WindscribeApiClient {
   /// True only for pre-transmission failures where retrying a POST on an
   /// alternate approved host cannot cause duplicate server-side execution.
   bool _isSafePreSendError(DioException err) {
-    switch (err.type) {
-      case DioExceptionType.connectionError:
-      case DioExceptionType.connectionTimeout:
-      case DioExceptionType.badCertificate:
-        return true;
-      case DioExceptionType.unknown:
-        final text = (err.message ?? '').toLowerCase();
-        return text.contains('certificate') ||
-            text.contains('handshake') ||
-            text.contains('tls') ||
-            text.contains('failed host lookup') ||
-            text.contains('socketexception') ||
-            text.contains('connection refused') ||
-            text.contains('connection reset');
-      case DioExceptionType.sendTimeout:
-      case DioExceptionType.receiveTimeout:
-      case DioExceptionType.transformTimeout:
-      case DioExceptionType.badResponse:
-      case DioExceptionType.cancel:
-        return false;
-    }
+    // A generic socket reset may arrive after the server processed a POST.
+    return err.type == DioExceptionType.connectionTimeout ||
+        err.type == DioExceptionType.badCertificate;
   }
 
   // ---------------------------------------------------------------------
@@ -374,6 +383,15 @@ class WindscribeApiClient {
     required bool allowFailover,
     bool allowPreSendFailover = false,
   }) async {
+    final epoch = _networkEpoch;
+    final limitKey = asset ? 'assets' : 'api';
+    final limit = _retryAfter[limitKey];
+    if (limit != null && _now().isBefore(limit)) {
+      throw const AppError(AppErrorCode.rateLimited);
+    }
+    if (_workingUntil != null && !_now().isBefore(_workingUntil!)) {
+      _workingBaseDomain = null;
+    }
     final staticHosts = _orderedStaticHosts(host, asset: asset);
     final attemptHosts = (allowFailover || allowPreSendFailover) ? staticHosts : <String>[staticHosts.first];
     final triedHosts = <String>{};
@@ -403,7 +421,7 @@ class WindscribeApiClient {
         final response = await _dio.request<dynamic>(
           uri.toString(),
           data: body,
-          options: Options(method: method, headers: headers),
+          options: Options(method: method, headers: headers, responseType: ResponseType.plain),
         );
         final status = response.statusCode ?? 0;
         if (status >= 300 && status < 400) {
@@ -412,6 +430,7 @@ class WindscribeApiClient {
         if (response.redirects.isNotEmpty) {
           throw const AppError(AppErrorCode.unknown, detail: 'redirect rejected');
         }
+        if (status == 429) _rateLimited(limitKey, response.headers);
         final decoded = _tryDecode(response.data);
         if (decoded != null) {
           _throwIfApiError(decoded);
@@ -424,13 +443,17 @@ class WindscribeApiClient {
         if (status >= 400) {
           throw AppError(AppErrorCode.unknown, detail: 'HTTP $status');
         }
-        _workingBaseDomain = _baseDomainOf(candidate, asset: asset);
+        if (epoch == _networkEpoch) {
+          _workingBaseDomain = _baseDomainOf(candidate, asset: asset);
+          _workingUntil = _now().add(const Duration(minutes: 15));
+        }
         return (map, true);
       } on DioException catch (err) {
         final status = err.response?.statusCode;
         if (status != null && status >= 300 && status < 400) {
           throw const AppError(AppErrorCode.unknown, detail: 'redirect rejected');
         }
+        if (status == 429) _rateLimited(limitKey, err.response!.headers);
         if (err.response != null) {
           final map = _tryDecode(err.response?.data);
           if (map != null) {
@@ -487,7 +510,7 @@ class WindscribeApiClient {
 
     // All static hosts failed with transport/DNS/TLS errors: try the cached or
     // freshly discovered dynamic Windscribe API base domain (strict TLS).
-    if (allowDynamicAfterStatic && lastApiError == null && _enableDynamicDiscovery) {
+    if (allowDynamicAfterStatic && (lastApiError == null || allowFailover) && _enableDynamicDiscovery) {
       final dynBase = await _discoverDynamicBaseDomain();
       if (dynBase != null) {
         final dynHost = asset ? 'assets.$dynBase' : 'api.$dynBase';

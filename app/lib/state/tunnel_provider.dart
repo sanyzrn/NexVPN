@@ -67,12 +67,17 @@ class ServersNotifier extends Notifier<ServersState> {
   int _loadGen = 0;
   int _lastForcedLoginRevision = 0;
   bool _disposed = false;
-  bool _refreshInFlight = false;
+  Future<List<ServerNode>>? _pending;
   DateTime? _lastAutoRefresh;
   static const Duration _autoRefreshCooldown = Duration(seconds: 15);
 
   @override
   ServersState build() {
+    // Riverpod reuses this notifier across dependency rebuilds.
+    _disposed = false;
+    _pending = null;
+    _lastAutoRefresh = null;
+    ++_loadGen;
     ref.onDispose(() {
       _disposed = true;
       _loadGen++;
@@ -84,7 +89,7 @@ class ServersNotifier extends Notifier<ServersState> {
       final sess = s.session;
       if (sess == null) return null;
       final alc = [...sess.alc]..sort();
-      return '${sess.accountKey}|${sess.isPremium ? 1 : 0}|${sess.locHash}|${alc.join(',')}';
+      return (sess.sessionAuthHash, '${sess.accountKey}|${sess.isPremium ? 1 : 0}|${sess.locHash}|${alc.join(',')}');
     }));
     final loginRevision = ref.watch(authProvider.select((s) => s.loginRevision));
     final session = ref.read(authProvider).session;
@@ -101,7 +106,7 @@ class ServersNotifier extends Notifier<ServersState> {
     if (cached != null) {
       if (!cached.isFresh || forceAfterLogin) {
         final gen = ++_loadGen;
-        Future.microtask(() => _fetch(session, gen: gen, preserveExisting: true));
+        _pending = Future.microtask(() => _fetch(session, gen: gen, preserveExisting: true));
       }
       return ServersState(
         nodes: cached.nodes,
@@ -111,7 +116,7 @@ class ServersNotifier extends Notifier<ServersState> {
       );
     }
     final gen = ++_loadGen;
-    Future.microtask(() => _fetch(session, gen: gen, preserveExisting: false));
+    _pending = Future.microtask(() => _fetch(session, gen: gen, preserveExisting: false));
     return const ServersState(isLoading: true);
   }
 
@@ -120,16 +125,21 @@ class ServersNotifier extends Notifier<ServersState> {
     required int gen,
     required bool preserveExisting,
   }) async {
-    if (_disposed || gen != _loadGen) return state.nodes;
-    _refreshInFlight = true;
+    if (_disposed || gen != _loadGen) return const [];
+
     final provider = ref.read(vpnProviderProvider);
     final cache = ref.read(serverCacheProvider);
     final logger = ref.read(loggerProvider);
     try {
       final nodes = await provider.fetchServers(session);
-      if (_disposed || gen != _loadGen) return state.nodes;
+      if (_disposed || gen != _loadGen) return const [];
       if (nodes.isNotEmpty) {
-        await cache.writeServers(session, nodes);
+        try {
+          await cache.writeServers(session, nodes);
+        } catch (_) {
+          logger.warn('catalog persistence failed');
+        }
+        if (_disposed || gen != _loadGen) return const [];
         final now = DateTime.now();
         state = ServersState(
           nodes: nodes,
@@ -156,7 +166,7 @@ class ServersNotifier extends Notifier<ServersState> {
       );
       return const <ServerNode>[];
     } on AppError catch (err) {
-      if (_disposed || gen != _loadGen) return state.nodes;
+      if (_disposed || gen != _loadGen) return const [];
       if (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended) {
         unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
         return const <ServerNode>[];
@@ -178,7 +188,7 @@ class ServersNotifier extends Notifier<ServersState> {
       state = ServersState(error: err);
       return const <ServerNode>[];
     } catch (_) {
-      if (_disposed || gen != _loadGen) return state.nodes;
+      if (_disposed || gen != _loadGen) return const [];
       final fallback = state.nodes.isNotEmpty
           ? state.nodes
           : (cache.readEntry(session, allowStale: true)?.nodes ?? const <ServerNode>[]);
@@ -196,7 +206,7 @@ class ServersNotifier extends Notifier<ServersState> {
       return const <ServerNode>[];
     } finally {
       if (gen == _loadGen) {
-        _refreshInFlight = false;
+        _pending = null;
       }
     }
   }
@@ -206,6 +216,8 @@ class ServersNotifier extends Notifier<ServersState> {
   Future<List<ServerNode>> refresh() async {
     final session = ref.read(authProvider).session;
     if (session == null) return const <ServerNode>[];
+    final pending = _pending;
+    if (pending != null) return pending;
     final gen = ++_loadGen;
     final hasExisting = state.nodes.isNotEmpty;
     state = state.copyWith(
@@ -213,14 +225,14 @@ class ServersNotifier extends Notifier<ServersState> {
       isRefreshing: hasExisting,
       clearError: true,
     );
-    return _fetch(session, gen: gen, preserveExisting: hasExisting);
+    return _pending = _fetch(session, gen: gen, preserveExisting: hasExisting);
   }
 
   /// Automatic non-destructive refresh when connectivity returns (tunnel
   /// established, app resumed, or network switched).
   Future<void> refreshIfStale({bool force = false}) async {
     final session = ref.read(authProvider).session;
-    if (session == null || _refreshInFlight) return;
+    if (session == null || _pending != null) return;
     if (!state.isStale && state.nodes.isNotEmpty && !force) return;
     final now = DateTime.now();
     if (!force &&
