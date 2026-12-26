@@ -374,7 +374,7 @@ class _NexRibbonConnectButtonState extends State<NexRibbonConnectButton>
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                _isLocked || widget.canCancel ? widget.subtitle : 'Hold to confirm  ·  ${widget.subtitle}',
+                                widget.subtitle,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(

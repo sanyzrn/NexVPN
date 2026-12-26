@@ -121,8 +121,8 @@ class SettingsNotifier extends Notifier<SettingsState> {
 
   Future<void> setProvider(VpnProviderId provider) async {
     final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setString(_providerKey, provider.storageId);
     state = state.copyWith(provider: provider);
+    await prefs.setString(_providerKey, provider.storageId);
   }
 
   Future<void> setProxyPortMode(ProxyPortMode mode) async {

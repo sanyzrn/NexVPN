@@ -11,6 +11,8 @@ import '../../engine/latency_service.dart';
 import '../../l10n/error_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/auth_controller.dart';
+import '../../state/catalog.dart';
+import '../../state/providers.dart';
 import '../../state/latency_provider.dart';
 import '../../state/tunnel_provider.dart';
 import '../../theme/app_theme.dart';
@@ -38,6 +40,8 @@ class _ServersViewState extends ConsumerState<ServersView> {
   bool _bestBusy = false;
   bool _refreshingAndPinging = false;
   bool _autoSwept = false;
+  bool _favoritesOnly = false;
+  List<ServerNode>? _otherSwept;
   final _order = <int, int>{};
 
   @override
@@ -53,7 +57,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
   }
 
   ServerNode _pickHostForDatacenter(List<ServerNode> dcNodes) {
-    final latency = ref.read(latencyProvider).byHost;
+    final latency = ref.read(combinedLatencyProvider).byHost;
     final ordered = orderSiblingsByLatency(dcNodes, latency);
     if (ordered.isNotEmpty) {
       final top = ordered.first;
@@ -121,10 +125,11 @@ class _ServersViewState extends ConsumerState<ServersView> {
   /// measures latency across all unlocked datacenters. Tapping during a sweep
   /// stops the sweep cleanly.
   Future<void> _onRefreshOrStop() async {
-    final latency = ref.read(latencyProvider);
+    final latency = ref.read(combinedLatencyProvider);
     final latencyNotifier = ref.read(latencyProvider.notifier);
     if (latency.sweeping) {
       latencyNotifier.cancelSweep();
+      ref.read(otherLatencyProvider.notifier).cancelSweep();
       return;
     }
     if (_refreshingAndPinging || ref.read(serversStateProvider).isRefreshing) {
@@ -132,7 +137,14 @@ class _ServersViewState extends ConsumerState<ServersView> {
     }
     setState(() => _refreshingAndPinging = true);
     try {
-      final updated = await ref.read(serversStateProvider.notifier).refresh();
+      final results = await Future.wait([
+        ref.read(serversStateProvider.notifier).refresh(),
+        ref.read(otherServersProvider.notifier).refresh(),
+      ]);
+      if (!mounted) return;
+      final updated = results.first;
+      _otherSwept = ref.read(otherServersProvider).nodes;
+      unawaited(ref.read(otherLatencyProvider.notifier).measureDatacenters(results.last, force: true));
       if (!mounted) return;
       final nodes = updated.isNotEmpty ? updated : ref.read(serversStateProvider).nodes;
       if (nodes.isNotEmpty) {
@@ -149,8 +161,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
   Future<void> _useBestLocation() async {
     if (_bestBusy) return;
     final l = AppLocalizations.of(context);
-    final session = ref.read(authProvider).session;
-    if (session == null) return;
+    if (ref.read(catalogProvider).isEmpty) return;
     setState(() => _bestBusy = true);
     try {
       final ok = await ref.read(tunnelProvider.notifier).connectAutopilot();
@@ -177,12 +188,13 @@ class _ServersViewState extends ConsumerState<ServersView> {
     final staged = _staged;
     if (staged == null) return;
     final l = AppLocalizations.of(context);
-    final servers = ref.read(serversStateProvider).nodes;
-    final siblings = servers.where((s) => s.dcId == staged.dcId && !s.locked).toList(growable: false);
-    await ref.read(tunnelProvider.notifier).connect(staged, siblings: siblings);
+    final entry = ref.read(catalogProvider).where((e) => e.id == staged.dcId &&
+        e.node.hostname == staged.hostname && e.node.port == staged.port).firstOrNull;
+    if (entry == null) return;
+    final success = await ref.read(tunnelProvider.notifier).connectEntry(entry);
     if (!mounted) return;
     final result = ref.read(tunnelProvider);
-    if (result.state == TunnelState.connected && result.error == null) {
+    if (success && result.state == TunnelState.connected && result.error == null) {
       setState(() => _staged = null);
       widget.onConnected();
     } else if (result.error != null) {
@@ -197,7 +209,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
     if (ref.read(latencyProvider).sweeping) return;
     _autoSwept = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || !identical(nodes,ref.read(serversStateProvider).nodes)) return;
       unawaited(ref.read(latencyProvider.notifier).measureDatacenters(nodes));
     });
   }
@@ -222,7 +234,8 @@ class _ServersViewState extends ConsumerState<ServersView> {
     final l = AppLocalizations.of(context);
     final c = context.colors;
     final session = ref.watch(authProvider.select((s) => s.session));
-    if (session == null) {
+    final otherSession = ref.watch(otherAuthProvider).session;
+    if (session == null && otherSession == null) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(20),
@@ -257,16 +270,29 @@ class _ServersViewState extends ConsumerState<ServersView> {
 
     final serversState = ref.watch(serversStateProvider);
     final tunnel = ref.watch(tunnelProvider);
-    final latency = ref.watch(latencyProvider);
+    final other = ref.watch(otherServersProvider);
+    final entries = ref.watch(catalogProvider);
+    final favorites = ref.watch(favoritesProvider);
+    final latency = ref.watch(combinedLatencyProvider);
+    if (!identical(_otherSwept, other.nodes) && other.nodes.isNotEmpty && !tunnel.isBusy && !_refreshingAndPinging) {
+      _otherSwept = other.nodes;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(other.nodes, ref.read(otherServersProvider).nodes)) {
+          unawaited(ref.read(otherLatencyProvider.notifier).measureDatacenters(other.nodes));
+        }
+      });
+    }
     final query = _searchController.text.trim().toLowerCase();
 
     // Only show servers unlocked for this account (Free sees its ~15 allowed
     // locations; Pro sees all unlocked locations — no redundant filter tabs).
-    final unlockedNodes = serversState.nodes.where((n) => !n.locked).toList(growable: false);
+    final unlockedNodes = [for (final e in entries)
+      if (!_favoritesOnly || favorites.contains(e.favoriteKey)) e.display];
+    final active = ref.watch(activeProviderIdProvider);
     final activeDcId = tunnel.state == TunnelState.connected ||
             tunnel.state == TunnelState.switching ||
             tunnel.state == TunnelState.reconnecting
-        ? tunnel.node?.dcId
+        ? (tunnel.node == null ? null : locationId(active,tunnel.node!.dcId))
         : null;
 
     // Clear stale staged node if it no longer exists in the unlocked list.
@@ -313,6 +339,13 @@ class _ServersViewState extends ConsumerState<ServersView> {
                         ),
                       ],
                     ),
+                  ),
+                  IconButton(
+                    tooltip: _favoritesOnly ? 'Show all servers' : 'Favorites',
+                    isSelected: _favoritesOnly,
+                    selectedIcon: const Icon(Icons.star_rounded),
+                    icon: const Icon(Icons.star_border_rounded),
+                    onPressed: () => setState(() => _favoritesOnly = !_favoritesOnly),
                   ),
                   _RefreshPingButton(
                     isRefreshing: serversState.isRefreshing || _refreshingAndPinging,
@@ -414,7 +447,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
               ],
               Builder(
                 builder: (context) {
-                  if (serversState.isLoading && !serversState.hasNodes) {
+                  if ((serversState.isLoading || other.isLoading) && entries.isEmpty) {
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 28),
                       child: Center(
@@ -432,7 +465,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
                       ),
                     );
                   }
-                  if (!serversState.hasNodes && serversState.error != null) {
+                  if (entries.isEmpty && serversState.error != null) {
                     return Column(
                       children: [
                         ErrorBanner(
@@ -496,6 +529,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
                             key: ValueKey('latency-dc-${row.key}'),
                             padding: const EdgeInsets.only(bottom: 7),
                             child: _DatacenterTile(
+                              location: row.key,
                               countryCode: row.value.first.countryCode,
                               city: row.value.first.city.isEmpty ? row.value.first.nick : row.value.first.city,
                               nick: row.value.first.nick.isEmpty ? 'DC ${row.key}' : row.value.first.nick,
@@ -1103,6 +1137,7 @@ class _CountryGroup extends StatelessWidget {
                         Padding(
                           padding: const EdgeInsets.fromLTRB(9, 0, 9, 7),
                           child: _DatacenterTile(
+                            location: dc.key,
                             city: dc.value.first.city.isEmpty ? dc.value.first.nick : dc.value.first.city,
                             nick: dc.value.first.nick,
                             hostCount: dc.value.length,
@@ -1124,7 +1159,9 @@ class _CountryGroup extends StatelessWidget {
 }
 
 class _DatacenterTile extends StatelessWidget {
+  final int location;
   const _DatacenterTile({
+    required this.location,
     this.countryCode,
     required this.city,
     required this.nick,
@@ -1218,6 +1255,18 @@ class _DatacenterTile extends StatelessWidget {
                 ),
               ),
               _LatencyPill(entry: latencyEntry),
+              Consumer(builder: (context, ref, _) {
+                final entry = ref.watch(catalogProvider).where((e) => e.id == location).firstOrNull;
+                if (entry == null) return const SizedBox.shrink();
+                final saved = ref.watch(favoritesProvider).contains(entry.favoriteKey);
+                return IconButton(
+                  tooltip: saved ? 'Remove favorite' : 'Add favorite',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(saved ? Icons.star_rounded : Icons.star_border_rounded, size: 19,
+                      color: saved ? c.accent : c.textMuted),
+                  onPressed: () => ref.read(favoritesProvider.notifier).toggle(entry.favoriteKey),
+                );
+              }),
             ],
           ),
         ),

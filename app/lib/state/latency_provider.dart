@@ -95,11 +95,15 @@ class LatencyState {
 }
 
 class LatencyNotifier extends Notifier<LatencyState> {
+  LatencyNotifier({this.secondary = false});
+  final bool secondary;
+
   int _sweepGen = 0;
   bool _disposed = false;
 
   @override
   LatencyState build() {
+    ref.watch(activeProviderIdProvider);
     _disposed = false;
     ref.onDispose(() {
       _disposed = true;
@@ -151,9 +155,9 @@ class LatencyNotifier extends Notifier<LatencyState> {
     List<ServerNode> servers, {
     bool force = false,
   }) async {
-    final session = ref.read(authProvider).session;
-    if (session == null) return;
-    final provider = ref.read(vpnProviderProvider);
+    final session = ref.read(secondary ? otherAuthProvider : authProvider).session;
+    if (session == null || !session.isActive) return;
+    final provider = ref.read(secondary ? otherVpnProvider : vpnProviderProvider);
     final portMode = ref.read(settingsProvider).proxyPortMode;
 
     final unlockedByDc = <int, List<ServerNode>>{};
@@ -204,7 +208,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
         try {
           creds = await provider.fetchProxyCredentials(session);
         } catch (_) {
-          creds = cached;
+          return;
         }
       }
     } catch (_) {
@@ -343,3 +347,5 @@ class LatencyNotifier extends Notifier<LatencyState> {
 final latencyProvider = NotifierProvider<LatencyNotifier, LatencyState>(
   LatencyNotifier.new,
 );
+
+final otherLatencyProvider = NotifierProvider<LatencyNotifier, LatencyState>(() => LatencyNotifier(secondary: true));

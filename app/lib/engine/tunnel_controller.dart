@@ -6,6 +6,7 @@ import '../core/config/singbox_config_builder.dart';
 import '../core/domain/app_error.dart';
 import '../core/domain/connection_state.dart';
 import '../core/domain/server_node.dart';
+import '../core/domain/provider_metadata.dart';
 import '../core/domain/tunnel_engine.dart';
 import '../core/domain/vpn_provider.dart';
 import '../core/logging/redacted_logger.dart';
@@ -137,7 +138,15 @@ class TunnelController {
   static int _normalizeInterval(int seconds) =>
       allowedIntervals.contains(seconds) ? seconds : 15;
 
-  final VpnProvider _provider;
+  VpnProvider _provider;
+  VpnProvider? _pendingProvider;
+  VpnProvider get _target => _pendingProvider ?? _provider;
+  VpnProviderId get serviceId => _provider.providerId;
+  AuthSession? get connectedSession => _activeSession;
+
+  void selectIdleProvider(VpnProvider service) {
+    if (!_coreRunning && !isBusy) _provider = service;
+  }
   final TunnelEngine _engine;
   final CredentialStore _store;
   final HostLatencyProber? _latencyProber;
@@ -296,9 +305,9 @@ class TunnelController {
   /// Candidate proxy ports for a specific server node. Mixed-port server
   /// lists resolve each node's own port instead of reusing the connected or
   /// last selected node's port.
-  List<int> candidatePortsFor(ServerNode? node) => _provider.candidatePorts(
+  List<int> candidatePortsFor(ServerNode? node) => _target.candidatePorts(
         portMode: _portMode,
-        workingPort: _workingPort,
+        workingPort: _pendingProvider == null ? _workingPort : null,
         node: node,
       );
 
@@ -754,12 +763,15 @@ class TunnelController {
   }
 
   Future<void> connect({
+    VpnProvider? service,
     required AuthSession session,
     required ServerNode node,
     List<ServerNode> siblings = const <ServerNode>[],
     List<ServerCandidate> fallbackCandidates = const <ServerCandidate>[],
   }) async {
     if (isBusy || node.locked || (_coreRunning && _connectedNode == null)) return;
+    if (service != null && service.providerId != session.providerId) return;
+    _pendingProvider = service != null && service.providerId != serviceId ? service : null;
     _engineRecoveryUsed = false;
     _manualDisconnect = false;
     _networkLost = false;
@@ -798,7 +810,7 @@ class TunnelController {
     required bool switching,
     required bool isAutoSwitch,
   }) async {
-    _activeSession = session;
+    if (!switching && _pendingProvider == null) _activeSession = session;
     _activeOpIsAutoSwitch = isAutoSwitch;
     _state = switching ? TunnelState.switching : TunnelState.connecting;
     _phase = isAutoSwitch ? TunnelPhase.autoSwitching : TunnelPhase.resolving;
@@ -819,6 +831,9 @@ class TunnelController {
     } on AppError catch (err) {
       if (gen != _opGen || _manualDisconnect) return;
       await _attemptFailed(gen, err);
+      return;
+    } catch (_) {
+      await _attemptFailed(gen, const AppError(AppErrorCode.serverUnavailable));
       return;
     }
     if (gen != _opGen || _manualDisconnect) return;
@@ -1038,6 +1053,9 @@ class TunnelController {
               _lastSwitchReason = 'traffic_lost';
             }
             _switchCommittedToEngine = false;
+            _provider = _target;
+            _pendingProvider = null;
+            _activeSession = session;
             _node = _connectedNode = primaryNode;
             _activeSiblings = ordered;
             _reconnectAttempt = 0;
@@ -1117,11 +1135,12 @@ class TunnelController {
     AuthSession session, {
     required bool forceRefresh,
   }) async {
+    final service = _target;
     if (!forceRefresh) {
       final cached = await _store.readProxyCredentials(provider: session.providerId);
       if (cached != null && _credentialsUsable(cached)) return cached;
     }
-    return _provider.fetchProxyCredentials(session);
+    return service.fetchProxyCredentials(session);
   }
 
   /// Basic proxy credentials stay usable until rotated. Bearer ProxyPass JWTs
@@ -1132,8 +1151,10 @@ class TunnelController {
 
   Future<void> _attemptFailed(int gen, AppError error) async {
     if (gen != _opGen || _manualDisconnect) return;
-    if (_coreRunning && _connectedNode != null && !isSessionFatal(error.code) &&
-        error.code != AppErrorCode.accountSuspended && error.code != AppErrorCode.coreExited) {
+    final foreign = _pendingProvider != null;
+    _pendingProvider = null;
+    if (_coreRunning && _connectedNode != null && error.code != AppErrorCode.coreExited &&
+        (foreign || (!isSessionFatal(error.code) && error.code != AppErrorCode.accountSuspended))) {
       if (error.code == AppErrorCode.coreUnavailable) {
         // Preserve the interface on lost IPC acknowledgement. Identity is unknown.
         _connectedNode = _node = null;
@@ -1154,7 +1175,7 @@ class TunnelController {
     }
     await _safeStop();
     if (gen != _opGen || _manualDisconnect) return;
-    if (isSessionFatal(error.code) || error.code == AppErrorCode.accountSuspended) {
+    if (!foreign && (isSessionFatal(error.code) || error.code == AppErrorCode.accountSuspended)) {
       _onSessionFatal?.call(error);
     }
     _fail(error);
@@ -1168,18 +1189,18 @@ class TunnelController {
     required int port,
     required bool preferReload,
   }) async {
-    final extraDomains = _extraRemoteDomains?.call() ?? const <String>[];
+    final extraDomains = _pendingProvider?.extraRemoteDomains ?? _extraRemoteDomains?.call() ?? const <String>[];
     late String configJson;
     late String probeConfigJson;
     try {
-      configJson = _provider.buildTunnelConfig(
+      configJson = _target.buildTunnelConfig(
         node: node,
         credentials: credentials,
         port: port,
         siblingHostnames: siblingHostnames,
         extraRemoteDomains: extraDomains,
       );
-      probeConfigJson = _provider.buildProbeConfig(
+      probeConfigJson = _target.buildProbeConfig(
         node: node,
         credentials: credentials,
         port: port,
@@ -1301,6 +1322,7 @@ class TunnelController {
   /// nothing reconnects afterwards.
   Future<void> cancel() async {
     if (!snapshot.canCancel) return;
+    _pendingProvider = null;
     if (_coreRunning && _connectedNode != null && !_switchCommittedToEngine) {
       ++_opGen;
       _restoreAfterAbortedAutoSwitch();
@@ -1332,6 +1354,7 @@ class TunnelController {
   }
 
   Future<void> disconnect() async {
+    _pendingProvider = null;
     if (_state == TunnelState.disconnected || _state == TunnelState.disconnecting || _isCancelling) {
       return;
     }
@@ -1361,6 +1384,7 @@ class TunnelController {
 
   /// Stops the tunnel and resets state to disconnected (used on sign out).
   Future<void> reset() async {
+    _pendingProvider = null;
     _manualDisconnect = true;
     _cancelHealthTimers();
     _autoSwitchInFlight = false;

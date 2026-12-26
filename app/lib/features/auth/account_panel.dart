@@ -38,16 +38,25 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
     super.dispose();
   }
 
-  Future<void> _selectProvider(VpnProviderId provider) async {
-    if (ref.read(settingsProvider).provider == provider) return;
+  VpnProviderId? _viewing;
+  bool get _secondary => _viewing != null && _viewing != ref.read(activeProviderIdProvider);
+  NotifierProvider<AuthNotifier, AuthState> get _auth => _secondary ? otherAuthProvider : authProvider;
+
+  void _selectProvider(VpnProviderId provider) {
     FocusScope.of(context).unfocus();
-    await ref.read(tunnelProvider.notifier).reset();
-    await ref.read(settingsProvider.notifier).setProvider(provider);
+    _usernameController.clear();
+    _passwordController.clear();
+    _twoFactorController.clear();
+    setState(() => _viewing = provider);
+    if (ref.read(authProvider).session == null && !ref.read(authProvider).restoring &&
+        !ref.read(tunnelProvider).isBusy && ref.read(tunnelProvider).activeHost == null) {
+      ref.read(settingsProvider.notifier).setProvider(provider);
+    }
   }
 
   Future<void> _submit() async {
-    final auth = ref.read(authProvider);
-    final notifier = ref.read(authProvider.notifier);
+    final auth = ref.read(_auth);
+    final notifier = ref.read(_auth.notifier);
     if (auth.requiresTwoFactor) {
       await notifier.submitTwoFactor(_twoFactorController.text);
       return;
@@ -63,9 +72,9 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
-    final auth = ref.watch(authProvider);
     final settings = ref.watch(settingsProvider);
-    final metadata = ref.watch(vpnProviderProvider).metadata;
+    final auth = ref.watch(_auth);
+    final metadata = ref.watch(_secondary ? otherVpnProvider : vpnProviderProvider).metadata;
     final providerSelector = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -80,7 +89,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
             SegItem(VpnProviderId.windscribe, l.providerWindscribe),
             SegItem(VpnProviderId.firefoxIpProtection, l.providerFirefox),
           ],
-          selected: settings.provider,
+          selected: _viewing ?? settings.provider,
           onChanged: (value) {
             if (auth.busy || auth.requiresTwoFactor || auth.requiresCaptcha) return;
             _selectProvider(value);
@@ -89,10 +98,11 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
         const SizedBox(height: 10),
       ],
     );
-    ref.listen<AuthState>(authProvider, (prev, next) {
+    ref.listen<AuthState>(_auth, (prev, next) {
       if ((prev?.requiresTwoFactor == true && !next.requiresTwoFactor && !next.requiresCaptcha) ||
           (prev?.session == null && next.session != null)) {
         _twoFactorController.clear();
+        _passwordController.clear();
       }
     });
     final session = auth.session;
@@ -106,7 +116,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
             ErrorBanner(
               message: l.sessionOfflineNote,
               actionLabel: l.retrySession,
-              onAction: () => ref.read(authProvider.notifier).retryRestore(),
+              onAction: () => ref.read(_auth.notifier).retryRestore(),
             ),
             const SizedBox(height: 10),
           ],
@@ -200,7 +210,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
               SecondaryButton(
                 label: l.signOut,
                 icon: Icons.logout,
-                onPressed: () => ref.read(authProvider.notifier).signOut(),
+                onPressed: () => ref.read(_auth.notifier).signOut(),
               ),
             ],
           ),
@@ -241,7 +251,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
             message: localizeAppError(l, auth.error!.code),
             actionLabel: auth.restoreFailed ? l.retrySession : null,
             onAction: auth.restoreFailed
-                ? () => ref.read(authProvider.notifier).retryRestore()
+                ? () => ref.read(_auth.notifier).retryRestore()
                 : null,
           ),
           const SizedBox(height: 10),
@@ -322,9 +332,9 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
             challenge: auth.captcha!,
             busy: auth.busy,
             onVerify: (solution, trail) {
-              ref.read(authProvider.notifier).submitCaptcha(solution, trail);
+              ref.read(_auth.notifier).submitCaptcha(solution, trail);
             },
-            onCancel: () => ref.read(authProvider.notifier).cancelChallenge(),
+            onCancel: () => ref.read(_auth.notifier).cancelChallenge(),
           )
         else ...[
           PrimaryButton(
@@ -340,7 +350,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
               child: TextButton(
                 onPressed: auth.busy
                     ? null
-                    : () => ref.read(authProvider.notifier).cancelChallenge(),
+                    : () => ref.read(_auth.notifier).cancelChallenge(),
                 child: Text(
                   l.cancel,
                   style: TextStyle(fontSize: 11.5, color: c.textSecondary),

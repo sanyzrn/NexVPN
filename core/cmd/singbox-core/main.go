@@ -371,6 +371,7 @@ func handleCommandWithPolicy(r *runner.Runner, line string, enforceServicePolicy
 	case "traffic":
 		down, up := runner.Traffic()
 		emit(event{Event: "traffic", Down: down, Up: up})
+		return false
 	case "probe", "probe_diag":
 		target := runner.DefaultProbeTarget
 		timeout := 8 * time.Second

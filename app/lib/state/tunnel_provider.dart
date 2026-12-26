@@ -16,6 +16,7 @@ import '../engine/latency_service.dart';
 import '../engine/tunnel_controller.dart';
 import '../engine/windows_tunnel_engine.dart';
 import 'auth_controller.dart';
+import 'catalog.dart';
 import 'latency_provider.dart';
 import 'providers.dart';
 import 'server_cache.dart';
@@ -69,6 +70,9 @@ class ServersState {
 }
 
 class ServersNotifier extends Notifier<ServersState> {
+  ServersNotifier({this.secondary = false});
+  final bool secondary;
+  NotifierProvider<AuthNotifier, AuthState> get _auth => secondary ? otherAuthProvider : authProvider;
   int _loadGen = 0;
   int _lastForcedLoginRevision = 0;
   bool _disposed = false;
@@ -90,14 +94,14 @@ class ServersNotifier extends Notifier<ServersState> {
     // Watch only account identity, entitlement fields, and interactive login
     // revision so refreshing quota metadata never cancels an in-flight fetch,
     // while every successful login immediately refreshes allowed servers.
-    final cacheIdentity = ref.watch(authProvider.select((s) {
+    final cacheIdentity = ref.watch(_auth.select((s) {
       final sess = s.session;
       if (sess == null) return null;
       final alc = [...sess.alc]..sort();
       return (sess.sessionAuthHash, '${sess.accountKey}|${sess.isPremium ? 1 : 0}|${sess.locHash}|${alc.join(',')}');
     }));
-    final loginRevision = ref.watch(authProvider.select((s) => s.loginRevision));
-    final session = ref.read(authProvider).session;
+    final loginRevision = ref.watch(_auth.select((s) => s.loginRevision));
+    final session = ref.read(_auth).session;
     if (cacheIdentity == null || session == null) {
       return const ServersState();
     }
@@ -132,7 +136,7 @@ class ServersNotifier extends Notifier<ServersState> {
   }) async {
     if (_disposed || gen != _loadGen) return const [];
 
-    final provider = ref.read(vpnProviderProvider);
+    final provider = ref.read(secondary ? otherVpnProvider : vpnProviderProvider);
     final cache = ref.read(serverCacheProvider);
     final logger = ref.read(loggerProvider);
     try {
@@ -173,7 +177,7 @@ class ServersNotifier extends Notifier<ServersState> {
     } on AppError catch (err) {
       if (_disposed || gen != _loadGen) return const [];
       if (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended) {
-        unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
+        unawaited(ref.read(_auth.notifier).handleFatalSessionError(err));
         return const <ServerNode>[];
       }
       final fallback = state.nodes.isNotEmpty
@@ -219,7 +223,7 @@ class ServersNotifier extends Notifier<ServersState> {
   /// Manual refresh that NEVER clears the existing last-known-good cache
   /// before fetching. On failure, cached servers remain visible and usable.
   Future<List<ServerNode>> refresh() async {
-    final session = ref.read(authProvider).session;
+    final session = ref.read(_auth).session;
     if (session == null) return const <ServerNode>[];
     final pending = _pending;
     if (pending != null) return pending;
@@ -236,7 +240,7 @@ class ServersNotifier extends Notifier<ServersState> {
   /// Automatic non-destructive refresh when connectivity returns (tunnel
   /// established, app resumed, or network switched).
   Future<void> refreshIfStale({bool force = false}) async {
-    final session = ref.read(authProvider).session;
+    final session = ref.read(_auth).session;
     if (session == null || _pending != null) return;
     if (!state.isStale && state.nodes.isNotEmpty && !force) return;
     final now = DateTime.now();
@@ -253,7 +257,7 @@ class ServersNotifier extends Notifier<ServersState> {
   /// immediately or awaiting one bounded fetch when cache is empty).
   Future<List<ServerNode>> ensureLoaded() async {
     if (state.nodes.isNotEmpty) return state.nodes;
-    final session = ref.read(authProvider).session;
+    final session = ref.read(_auth).session;
     if (session == null) return const <ServerNode>[];
     final cached = ref.read(serverCacheProvider).readEntry(session, allowStale: true);
     if (cached != null && cached.nodes.isNotEmpty) {
@@ -272,6 +276,8 @@ final serversStateProvider = NotifierProvider<ServersNotifier, ServersState>(
   ServersNotifier.new,
 );
 
+final otherServersProvider = NotifierProvider<ServersNotifier, ServersState>(() => ServersNotifier(secondary: true));
+
 class TunnelNotifier extends Notifier<TunnelSnapshot> {
   late TunnelController controller;
   bool _disposed = false;
@@ -284,7 +290,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
   TunnelSnapshot build() {
     _disposed = false;
     final engine = ref.watch(tunnelEngineProvider);
-    final provider = ref.watch(vpnProviderProvider);
+    final provider = ref.read(vpnProviderProvider);
     final previous = _current;
     if (previous != null) {
       previous.onChanged = null;
@@ -303,10 +309,10 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       initialAutoSwitchIntervalSeconds: initialSettings.autoSwitchIntervalSeconds,
       onHostsMeasured: (entries) {
         if (!_disposed) {
-          ref.read(latencyProvider.notifier).recordEntries(entries);
+          ref.read((_usingSecondary ? otherLatencyProvider : latencyProvider).notifier).recordEntries(entries);
         }
       },
-      latencySnapshot: () => _disposed ? const <String, HostLatencyEntry>{} : ref.read(latencyProvider).byHost,
+      latencySnapshot: () => _disposed ? const <String, HostLatencyEntry>{} : ref.read(_usingSecondary ? otherLatencyProvider : latencyProvider).byHost,
       extraRemoteDomains: () => ref.read(vpnProviderProvider).extraRemoteDomains,
       findReplacementCandidates: _findHealthyReplacements,
       onSessionFatal: (err) {
@@ -317,6 +323,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       onNetworkChanged: (reason) {
         if (_disposed) return;
         ref.read(latencyProvider.notifier).markAllStale();
+        ref.read(otherLatencyProvider.notifier).markAllStale();
         if (ref.read(vpnProviderProvider).providerId == VpnProviderId.windscribe) {
           ref.read(apiClientProvider).resetWorkingDomain();
         }
@@ -344,6 +351,9 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       }, onError: (_) {});
       ref.onDispose(subscription.cancel);
     }
+    ref.listen(activeProviderIdProvider, (_, next) {
+      controller.selectIdleProvider(ref.read(vpnProviderProvider));
+    });
     ref.listen<SettingsState>(settingsProvider, (prev, next) {
       if (_disposed) return;
       if (prev?.proxyPortMode != next.proxyPortMode) {
@@ -364,6 +374,9 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     builtController.onChanged = () {
       if (_disposed) return;
       final snap = controller.snapshot;
+      if (_usingSecondary && snap.state == TunnelState.connected && controller.serviceId != ref.read(activeProviderIdProvider)) {
+        unawaited(ref.read(settingsProvider.notifier).setProvider(controller.serviceId));
+      }
       if (snap.state != _lastState && (snap.state == TunnelState.disconnected ||
           snap.state == TunnelState.disconnecting || snap.state == TunnelState.error)) {
         _intent++;
@@ -389,7 +402,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       final prevState = _lastState;
       _lastState = snap.state;
       if (snap.state == TunnelState.connected && snap.node != null) {
-        final session = ref.read(authProvider).session;
+        final session = controller.connectedSession;
         unawaited(ref.read(serverCacheProvider).writeLastConnectedDcId(
               snap.node!.dcId,
               session: session,
@@ -623,6 +636,70 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     ].take(3).toList();
   }
 
+  bool _usingSecondary = false;
+  void cancelSecondary() {
+    if (_usingSecondary) unawaited(cancel());
+  }
+
+  Future<bool> connectEntry(CatalogEntry entry) async {
+    if (controller.isBusy || _usingSecondary) return false;
+    final secondary = entry.service != ref.read(activeProviderIdProvider);
+    final service = ref.read(secondary ? otherVpnProvider : vpnProviderProvider);
+    final session = ref.read(secondary ? otherAuthProvider : authProvider).session;
+    if (session == null || !session.isActive || session.accountKey != entry.account ||
+        service.providerId != entry.service || session.providerId != entry.service) return false;
+    final group = ref.read(secondary ? otherServersProvider : serversStateProvider).nodes
+        .where((n) => !n.locked && n.dcId == entry.node.dcId).toList();
+    final selected = group.where((n) => n.hostname == entry.node.hostname && n.port == entry.node.port).firstOrNull;
+    if (selected == null) return false;
+    ++_intent;
+    _usingSecondary = secondary;
+    try {
+      await controller.connect(service: service, session: session, node: selected, siblings: group);
+      return !_disposed && controller.state == TunnelState.connected &&
+          controller.error == null && controller.serviceId == entry.service &&
+          controller.node?.dcId == selected.dcId;
+    } finally {
+      _usingSecondary = false;
+    }
+  }
+
+  Future<bool> fastestSwitch() async {
+    final current = controller.snapshot;
+    final best = ref.read(fastestProvider);
+    if (best == null || current.state != TunnelState.connected || current.rttMs == null ||
+        best.ms >= current.rttMs! || current.activeHost == best.entry.node.hostname) return false;
+    final intent = ++_intent;
+    final epoch = controller.networkEpoch;
+    final secondary = best.entry.service != controller.serviceId;
+    final service = ref.read(secondary ? otherVpnProvider : vpnProviderProvider);
+    final session = ref.read(secondary ? otherAuthProvider : authProvider).session;
+    if (session == null || !session.isActive || session.providerId != service.providerId ||
+        session.accountKey != best.entry.account) return false;
+    final sample = ref.read(secondary ? otherLatencyProvider : latencyProvider).byHost[best.entry.node.hostname];
+    if (sample?.port == null || !sample!.isFresh()) return false;
+    bool cancelled() => _disposed || intent != _intent || epoch != controller.networkEpoch ||
+        controller.state != TunnelState.connected || controller.activeHost != current.activeHost ||
+        ref.read(secondary ? otherAuthProvider : authProvider).session?.sessionAuthHash != session.sessionAuthHash;
+    try {
+      final creds = await _probeCredentials(session: session, provider: service, store: ref.read(credentialStoreProvider));
+      if (cancelled()) return false;
+      final results = await ref.read(latencyProberProvider).probeHosts(
+        hosts: [best.entry.node.hostname], credentials: creds, port: sample.port!,
+        excludeTunIp: current.tunAddress, isCancelled: cancelled);
+      if (cancelled()) return false;
+      final hit = results.where((e) => e.host == best.entry.node.hostname && e.port == sample.port).firstOrNull;
+      if (hit == null) return false;
+      ref.read((secondary ? otherLatencyProvider : latencyProvider).notifier).recordEntries([hit]);
+      if (hit.state != HostLatencyState.reachable || (hit.rttMs ?? 0) <= 0 || !hit.isFresh()) return false;
+      final live = await controller.probeNow(detailed: false);
+      if (cancelled() || live?.ok != true || (live?.rttMs ?? 0) <= hit.rttMs!) return false;
+      return connectEntry(best.entry);
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> connect(
     ServerNode node, {
     List<ServerNode> siblings = const <ServerNode>[],
@@ -631,7 +708,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
   }) async {
     _intent++;
     final session = ref.read(authProvider).session;
-    if (session == null || node.locked) return;
+    if (session == null || !session.isActive || node.locked) return;
     final allowed = ref.read(serversStateProvider).nodes.where((n) => !n.locked);
     bool permitted(ServerNode n) =>
         allowed.any((a) => a.dcId == n.dcId && a.hostname == n.hostname && a.port == n.port);
@@ -652,7 +729,16 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
   /// BestLocation API hint + automatic fallback DC).
   Future<bool> connectAutopilot() async {
     final session = ref.read(authProvider).session;
-    if (session == null || controller.isBusy) return false;
+    if (controller.isBusy) return false;
+    if (ref.read(otherAuthProvider).session?.isActive == true) {
+      final best = ref.read(fastestProvider);
+      if (best != null) return connectEntry(best.entry);
+      if (session?.isActive != true) {
+        final node = ref.read(catalogProvider).firstOrNull;
+        return node != null && await connectEntry(node);
+      }
+    }
+    if (session == null || !session.isActive) return false;
     final intent = ++_intent;
     final network = controller.networkEpoch;
     bool cancelled() => _disposed || _intent != intent || controller.networkEpoch != network ||

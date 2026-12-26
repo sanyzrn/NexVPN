@@ -47,6 +47,8 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       ref.read(tunnelProvider.notifier).controller.onResume();
       unawaited(ref.read(authProvider.notifier).refreshIfStale());
       unawaited(ref.read(serversStateProvider.notifier).refreshIfStale());
+      unawaited(ref.read(otherAuthProvider.notifier).refreshIfStale());
+      unawaited(ref.read(otherServersProvider.notifier).refreshIfStale());
     }
   }
 

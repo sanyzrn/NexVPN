@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import '../../engine/tunnel_controller.dart';
 import '../../l10n/error_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/auth_controller.dart';
+import '../../state/catalog.dart';
 import '../../state/providers.dart';
 import '../../state/settings_controller.dart';
 import '../../state/tunnel_provider.dart';
@@ -74,13 +76,14 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
       }
 
       final auth = ref.read(authProvider);
-      if (auth.session == null) {
+      if (auth.session == null && ref.read(otherAuthProvider).session == null) {
         widget.onOpenAccount();
         return;
       }
 
       final existingNode = tunnel.node;
-      if (existingNode != null) {
+      if (existingNode != null && auth.session?.isActive == true &&
+          ref.read(serversStateProvider).nodes.any((n) => !n.locked && n.id == existingNode.id)) {
         final servers = ref.read(serversStateProvider).nodes;
         final siblings = servers.where((s) => s.dcId == existingNode.dcId).toList(growable: false);
         await notifier.connect(existingNode, siblings: siblings);
@@ -160,7 +163,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     final auth = ref.watch(authProvider);
     final settings = ref.watch(settingsProvider);
     final metadata = ref.watch(vpnProviderProvider).metadata;
-    final session = auth.session;
+    final session = auth.session ?? ref.watch(otherAuthProvider).session;
     final state = tunnel.state;
     final probe = tunnel.probe;
     final node = tunnel.node;
@@ -190,14 +193,14 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
             TunnelState.disconnected => l.orbConnect,
           };
 
-    final buttonSubtitle = tunnel.requiresDisconnect ? l.tapToDisconnect : tunnel.isCancelling
+    final buttonSubtitle = tunnel.requiresDisconnect ? 'Hold to disconnect' : tunnel.isCancelling
         ? l.phaseCancellingText
         : switch (state) {
             TunnelState.connected => tunnel.activePort != null
                 ? (probe?.rttMs != null
-                    ? '${l.tapToDisconnect} · ${tunnel.activePort} · ${formatLatency(probe!.rttMs!)}'
-                    : '${l.tapToDisconnect} · ${tunnel.activePort}')
-                : l.tapToDisconnect,
+                    ? 'Hold to disconnect · ${tunnel.activePort} · ${formatLatency(probe!.rttMs!)}'
+                    : 'Hold to disconnect · ${tunnel.activePort}')
+                : 'Hold to disconnect',
             TunnelState.connecting ||
             TunnelState.switching ||
             TunnelState.reconnecting =>
@@ -205,10 +208,10 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
             TunnelState.disconnecting => l.phaseCancellingText,
             TunnelState.error => tunnel.error != null
                 ? localizeAppError(l, tunnel.error!.code)
-                : l.tapToConnect,
+                : 'Hold to connect',
             TunnelState.disconnected => node != null
-                ? '${node.city} · ${l.tapToConnect}'
-                : l.tapToConnect,
+                ? '${node.city} · Hold to connect'
+                : 'Hold to connect',
           };
 
     final trailingLabel = tunnel.requiresDisconnect ? l.orbDisconnect : tunnel.canCancel
@@ -264,6 +267,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                 if (state == TunnelState.connected || state == TunnelState.switching || state == TunnelState.reconnecting) ...[
                   const SizedBox(height: 8),
                   const TrafficChart(),
+                  if (state == TunnelState.connected) const _FastestSwitch(),
                 ],
                 if (session == null) ...[
                   const SizedBox(height: 8),
@@ -282,7 +286,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                               ),
                               const SizedBox(height: 1),
                               Text(
-                                l.signInToConnectHint,
+                                'Open Accounts to sign in to a service.',
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(fontSize: 10.5, color: c.textSecondary),
@@ -886,6 +890,52 @@ class _DetailRow extends StatelessWidget {
           child: ltr ? Directionality(textDirection: TextDirection.ltr, child: text) : text,
         ),
       ],
+    );
+  }
+}
+
+class _FastestSwitch extends ConsumerStatefulWidget {
+  const _FastestSwitch();
+  @override
+  ConsumerState<_FastestSwitch> createState() => _FastestSwitchState();
+}
+
+class _FastestSwitchState extends ConsumerState<_FastestSwitch> {
+  bool checking = false;
+  Timer? expiry;
+  @override
+  void initState() {
+    super.initState();
+    expiry = Timer.periodic(const Duration(seconds: 15), (_) => ref.invalidate(fastestProvider));
+  }
+
+  @override
+  void dispose() {
+    expiry?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final best = ref.watch(fastestProvider);
+    final live = ref.watch(tunnelProvider);
+    if (best == null || live.rttMs == null || best.ms >= live.rttMs! ||
+        best.entry.node.hostname == live.activeHost) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: FilledButton.tonalIcon(
+        icon: const Icon(Icons.bolt_rounded, size: 18),
+        label: Text(checking ? 'Checking…' : 'Fastest Switch · ${best.entry.node.city} · ${best.ms} ms',
+            maxLines: 1, overflow: TextOverflow.ellipsis),
+        onPressed: checking ? null : () async {
+          setState(() => checking = true);
+          try {
+            await ref.read(tunnelProvider.notifier).fastestSwitch();
+          } finally {
+            if (mounted) setState(() => checking = false);
+          }
+        },
+      ),
     );
   }
 }
