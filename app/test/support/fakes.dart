@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:nexvpn/core/config/singbox_config_builder.dart';
 import 'package:nexvpn/core/domain/app_error.dart';
+import 'package:nexvpn/core/domain/provider_metadata.dart';
 import 'package:nexvpn/core/domain/server_node.dart';
 import 'package:nexvpn/core/domain/tunnel_engine.dart';
 import 'package:nexvpn/core/domain/vpn_provider.dart';
@@ -65,6 +67,70 @@ const ProxyCredentials testCredentials = ProxyCredentials(
 );
 
 class FakeVpnProvider implements VpnProvider {
+  final SingboxConfigBuilder _builder = SingboxConfigBuilder();
+
+  @override
+  VpnProviderId get providerId => VpnProviderId.windscribe;
+
+  @override
+  ProviderMetadata get metadata => const ProviderMetadata(
+        id: VpnProviderId.windscribe,
+        displayName: 'Windscribe',
+        protocolName: 'HTTPS Proxy',
+        supportsCaptcha: true,
+        supportsPortSelection: true,
+      );
+
+  @override
+  int get defaultPort => SingboxConfigBuilder.proxyPort;
+
+  @override
+  List<int> candidatePorts({
+    required ProxyPortMode portMode,
+    int? workingPort,
+    ServerNode? node,
+  }) =>
+      portMode.candidatePorts(preferredWorkingPort: workingPort);
+
+  @override
+  String buildTunnelConfig({
+    required ServerNode node,
+    required ProxyCredentials credentials,
+    required int port,
+    required List<String> siblingHostnames,
+    List<String> extraRemoteDomains = const <String>[],
+    String? tunAddress,
+  }) =>
+      _builder.buildJson(
+        hostname: node.hostname,
+        username: credentials.username,
+        password: credentials.password,
+        port: port,
+        siblingHostnames: siblingHostnames,
+        extraRemoteDomains: extraRemoteDomains,
+        tunAddress: tunAddress,
+      );
+
+  @override
+  String buildProbeConfig({
+    required ServerNode node,
+    required ProxyCredentials credentials,
+    required int port,
+    required List<String> siblingHostnames,
+    List<String> extraRemoteDomains = const <String>[],
+  }) =>
+      _builder.buildProbeJson(
+        hostname: node.hostname,
+        username: credentials.username,
+        password: credentials.password,
+        port: port,
+        siblingHostnames: siblingHostnames,
+        extraRemoteDomains: extraRemoteDomains,
+      );
+
+  @override
+  List<String> get extraRemoteDomains => const <String>[];
+
   FakeVpnProvider({
     this.credentials = testCredentials,
     this.session = testSession,

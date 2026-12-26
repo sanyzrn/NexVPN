@@ -153,40 +153,48 @@ class LatencyNotifier extends Notifier<LatencyState> {
   }) async {
     final session = ref.read(authProvider).session;
     if (session == null) return;
+    final provider = ref.read(vpnProviderProvider);
+    final portMode = ref.read(settingsProvider).proxyPortMode;
+
     final unlockedByDc = <int, List<ServerNode>>{};
     for (final n in servers) {
       if (!n.locked) unlockedByDc.putIfAbsent(n.dcId, () => <ServerNode>[]).add(n);
     }
     if (unlockedByDc.isEmpty) return;
 
-    final ports = ref.read(settingsProvider).proxyPortMode.candidatePorts();
-    final primaryPort = ports.first;
     final excludeTunIp = ref.read(tunnelProvider).tunAddress;
-
-    final targets = <String>[];
+    final targets = <({String host, int port, List<int> ports})>[];
     for (final group in unlockedByDc.values) {
+      final representative = group.first;
+      final nodePorts = provider.candidatePorts(portMode: portMode, node: representative);
+      if (nodePorts.isEmpty) continue;
+      final primaryPort = nodePorts.first;
       final ordered = orderSiblingsByLatency(group, state.byHost, expectedPort: primaryPort);
       final host = ordered.first.hostname;
       final existing = state.byHost[host];
       if (!force && existing != null && existing.isFresh(expectedPort: primaryPort)) continue;
-      targets.add(host);
+      targets.add((host: host, port: primaryPort, ports: nodePorts));
     }
     if (targets.isEmpty) return;
 
     final gen = ++_sweepGen;
     ProxyCredentials? creds;
     final store = ref.read(credentialStoreProvider);
-    final provider = ref.read(vpnProviderProvider);
     try {
-      creds = await store.readProxyCredentials() ?? await provider.fetchProxyCredentials(session);
+      creds = await store.readProxyCredentials(provider: session.providerId) ??
+          await provider.fetchProxyCredentials(session);
     } catch (_) {
       return;
     }
     if (_disposed || gen != _sweepGen) return;
 
     final nextMap = Map<String, HostLatencyEntry>.from(state.byHost);
-    for (final host in targets) {
-      nextMap[host] = HostLatencyEntry(host: host, state: HostLatencyState.measuring, port: primaryPort);
+    for (final target in targets) {
+      nextMap[target.host] = HostLatencyEntry(
+        host: target.host,
+        state: HostLatencyState.measuring,
+        port: target.port,
+      );
     }
     state = state.copyWith(
       byHost: nextMap,
@@ -197,59 +205,76 @@ class LatencyNotifier extends Notifier<LatencyState> {
 
     final prober = ref.read(latencyProberProvider);
     var done = 0;
-    final retryAltTargets = <String>[];
     try {
-      await prober.probeHosts(
-        hosts: targets,
-        credentials: creds,
-        port: primaryPort,
-        timeoutMs: 4500,
-        concurrency: 6,
-        excludeTunIp: excludeTunIp,
-        isCancelled: () => _disposed || gen != _sweepGen,
-        onResult: (entry) {
-          if (_disposed || gen != _sweepGen) return;
-          if (ports.length > 1 &&
-              entry.state == HostLatencyState.unreachable &&
-              entry.status != ProbeStatus.dnsError && entry.status != ProbeStatus.tlsError) {
-            retryAltTargets.add(entry.host);
+      final byPort = <int, List<({String host, int port, List<int> ports})>>{};
+      for (final target in targets) {
+        byPort.putIfAbsent(target.port, () => []).add(target);
+      }
+      for (final entry in byPort.entries) {
+        if (_disposed || gen != _sweepGen) break;
+        final port = entry.key;
+        final group = entry.value;
+        final retryAltHosts = <String>[];
+        int? altPort;
+        for (final target in group) {
+          if (target.ports.length > 1) {
+            altPort ??= target.ports[1];
           }
-          done++;
-          final updated = Map<String, HostLatencyEntry>.from(state.byHost)
-            ..[entry.host] = entry;
-          state = state.copyWith(
-            byHost: updated,
-            completed: done,
-            sweeping: true,
-          );
-        },
-      );
-      // In Auto port mode, re-check non-DNS failures on the alternate verified port (9443/443).
-      if (ports.length > 1 && retryAltTargets.isNotEmpty && !_disposed && gen == _sweepGen) {
+        }
         await prober.probeHosts(
-          hosts: retryAltTargets,
+          hosts: group.map((t) => t.host).toList(growable: false),
           credentials: creds,
-          port: ports[1],
+          port: port,
           timeoutMs: 4500,
           concurrency: 6,
           excludeTunIp: excludeTunIp,
           isCancelled: () => _disposed || gen != _sweepGen,
-          onResult: (entry) {
+          onResult: (latency) {
             if (_disposed || gen != _sweepGen) return;
-            if (entry.state == HostLatencyState.reachable) {
-              final updated = Map<String, HostLatencyEntry>.from(state.byHost)
-                ..[entry.host] = entry;
-              state = state.copyWith(byHost: updated);
+            if (altPort != null &&
+                latency.state == HostLatencyState.unreachable &&
+                latency.status != ProbeStatus.dnsError &&
+                latency.status != ProbeStatus.tlsError) {
+              retryAltHosts.add(latency.host);
             }
+            done++;
+            final updated = Map<String, HostLatencyEntry>.from(state.byHost)
+              ..[latency.host] = latency;
+            state = state.copyWith(
+              byHost: updated,
+              completed: done,
+              sweeping: true,
+            );
           },
         );
+        // In Windscribe Auto mode, re-check non-DNS/TLS failures on the
+        // alternate verified port (9443/443). Firefox uses its server list port.
+        if (altPort != null && retryAltHosts.isNotEmpty && !_disposed && gen == _sweepGen) {
+          await prober.probeHosts(
+            hosts: retryAltHosts,
+            credentials: creds,
+            port: altPort,
+            timeoutMs: 4500,
+            concurrency: 6,
+            excludeTunIp: excludeTunIp,
+            isCancelled: () => _disposed || gen != _sweepGen,
+            onResult: (latency) {
+              if (_disposed || gen != _sweepGen) return;
+              if (latency.state == HostLatencyState.reachable) {
+                final updated = Map<String, HostLatencyEntry>.from(state.byHost)
+                  ..[latency.host] = latency;
+                state = state.copyWith(byHost: updated);
+              }
+            },
+          );
+        }
       }
     } finally {
       if (!_disposed && gen == _sweepGen) {
         state = state.copyWith(sweeping: false, byHost: {
-        for (final e in state.byHost.entries)
-          if (e.value.state != HostLatencyState.measuring) e.key: e.value,
-      });
+          for (final e in state.byHost.entries)
+            if (e.value.state != HostLatencyState.measuring) e.key: e.value,
+        });
       }
     }
   }

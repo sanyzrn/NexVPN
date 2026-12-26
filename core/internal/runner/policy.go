@@ -18,6 +18,27 @@ var allowedDNSServers = map[string]bool{
 	"9.9.9.9": true,
 }
 
+func isAllowedHTTPProxyPort(port int) bool {
+	return port == 443 || port == 9443 || port == 2499
+}
+
+func isAllowedBearerHeaderValue(value string) bool {
+	const prefix = "Bearer "
+	if len(value) <= len(prefix) || !strings.EqualFold(value[:len(prefix)], prefix) {
+		return false
+	}
+	token := strings.TrimSpace(value[len(prefix):])
+	if token == "" || len(token) > 8192 {
+		return false
+	}
+	for _, r := range token {
+		if r <= 0x20 || r >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidateServiceConfig enforces a narrow security policy on sing-box configs
 // received by the privileged Windows service before touching WinTUN or routes.
 // It rejects file output paths, experimental APIs/caches, non-TUN inbounds,
@@ -60,7 +81,7 @@ func ValidateServiceConfig(configJSON string) error {
 		}
 	}
 
-	// Outbounds: strictly http (TLS enabled & verified, port 443/9443), urltest, direct.
+	// Outbounds: strictly http (TLS enabled & verified, port 443/9443/2499), urltest, direct.
 	rawOutbounds, ok := doc["outbounds"].([]any)
 	if !ok || len(rawOutbounds) == 0 {
 		return errors.New("missing outbounds")
@@ -90,8 +111,26 @@ func ValidateServiceConfig(configJSON string) error {
 				return errors.New("http outbound missing server")
 			}
 			portNum, _ := ob["server_port"].(float64)
-			if portNum != 443 && portNum != 9443 {
+			if !isAllowedHTTPProxyPort(int(portNum)) || portNum != float64(int(portNum)) {
 				return fmt.Errorf("http outbound port %v is not permitted", portNum)
+			}
+			if rawHeaders, exists := ob["headers"]; exists && rawHeaders != nil {
+				headers, ok := rawHeaders.(map[string]any)
+				if !ok || len(headers) != 1 {
+					return errors.New("http outbound headers are not permitted")
+				}
+				for key, rawValue := range headers {
+					if !strings.EqualFold(key, "Proxy-Authorization") {
+						return fmt.Errorf("http outbound header %q is not permitted", key)
+					}
+					value, ok := rawValue.(string)
+					if !ok || !isAllowedBearerHeaderValue(value) {
+						return errors.New("http outbound bearer header is invalid")
+					}
+				}
+				if username, _ := ob["username"].(string); username != "" {
+					return errors.New("http outbound may not combine bearer header and basic auth")
+				}
 			}
 			tlsMap, ok := ob["tls"].(map[string]any)
 			if !ok {

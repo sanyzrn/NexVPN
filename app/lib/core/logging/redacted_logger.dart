@@ -18,7 +18,7 @@ class RedactedLogger {
   static final RegExp _bearer = RegExp(r'Bearer\s+[A-Za-z0-9._~+/\-=]+', caseSensitive: false);
   static final RegExp _basic = RegExp(r'Basic\s+[A-Za-z0-9+/=]+', caseSensitive: false);
   static final RegExp _kvSecret = RegExp(
-    r'''["']?(password|proxy_password|proxy_username|session_auth_hash|secure_token|secure_token_sig|client_auth_hash|2fa_code|captcha_solution)["']?\s*[:=]\s*["']?[^"'&\s,}]+["']?''',
+    r'''["']?(password|proxy_password|proxy_username|session_auth_hash|secure_token|secure_token_sig|client_auth_hash|2fa_code|captcha_solution|access_token|refresh_token|bearer_token|authpw)["']?\s*[:=]\s*["']?[^"'&\s,}]+["']?''',
     caseSensitive: false,
   );
   static final RegExp _authHeader = RegExp(

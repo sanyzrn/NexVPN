@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/domain/app_error.dart';
 import '../core/domain/connection_state.dart';
+import '../core/domain/provider_metadata.dart';
 import '../core/domain/server_node.dart';
 import '../core/domain/tunnel_engine.dart';
 import '../core/domain/vpn_provider.dart';
@@ -276,18 +277,25 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
   TunnelState? _lastState;
   int _intent = 0;
   int _wave = 0;
+  TunnelController? _current;
 
   @override
   TunnelSnapshot build() {
     _disposed = false;
     final engine = ref.watch(tunnelEngineProvider);
+    final provider = ref.watch(vpnProviderProvider);
+    final previous = _current;
+    if (previous != null) {
+      previous.onChanged = null;
+      previous.dispose();
+      unawaited(previous.reset().catchError((_) {}));
+    }
     String? lastNotification;
     final initialSettings = ref.read(settingsProvider);
     controller = TunnelController(
-      provider: ref.watch(vpnProviderProvider),
+      provider: provider,
       engine: engine,
       store: ref.watch(credentialStoreProvider),
-      configBuilder: ref.watch(configBuilderProvider),
       latencyProber: ref.watch(latencyProberProvider),
       initialPortMode: initialSettings.proxyPortMode,
       initialAutoSwitchEnabled: initialSettings.autoSwitchEnabled,
@@ -298,7 +306,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
         }
       },
       latencySnapshot: () => _disposed ? const <String, HostLatencyEntry>{} : ref.read(latencyProvider).byHost,
-      extraRemoteDomains: () => ref.read(apiClientProvider).activeExtraApiDomains,
+      extraRemoteDomains: () => ref.read(vpnProviderProvider).extraRemoteDomains,
       findReplacementCandidates: _findHealthyReplacements,
       onSessionFatal: (err) {
         if (!_disposed) {
@@ -308,7 +316,9 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       onNetworkChanged: (reason) {
         if (_disposed) return;
         ref.read(latencyProvider.notifier).markAllStale();
-        ref.read(apiClientProvider).resetWorkingDomain();
+        if (ref.read(vpnProviderProvider).providerId == VpnProviderId.windscribe) {
+          ref.read(apiClientProvider).resetWorkingDomain();
+        }
         if (reason != 'lost') {
           unawaited(ref.read(authProvider.notifier).refreshIfStale());
           unawaited(ref.read(serversStateProvider.notifier).refreshIfStale());
@@ -348,7 +358,9 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
         );
       }
     });
-    controller.onChanged = () {
+    final builtController = controller;
+    _current = builtController;
+    builtController.onChanged = () {
       if (_disposed) return;
       final snap = controller.snapshot;
       if (snap.state != _lastState && (snap.state == TunnelState.disconnected ||
@@ -391,9 +403,11 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       state = snap;
     };
     ref.onDispose(() {
+      if (!identical(_current, builtController)) return;
       _disposed = true;
       _intent++;
-      controller.dispose();
+      _current = null;
+      builtController.dispose();
     });
     return controller.snapshot;
   }
@@ -429,7 +443,8 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     final logger = ref.read(loggerProvider);
     late ProxyCredentials creds;
     try {
-      creds = await store.readProxyCredentials() ?? await provider.fetchProxyCredentials(session);
+      creds = await store.readProxyCredentials(provider: session.providerId) ??
+          await provider.fetchProxyCredentials(session);
     } on AppError catch (err) {
       if (!cancelled() && (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended)) {
         unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
@@ -571,7 +586,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     Map<String, HostLatencyEntry> mergedLatency = existingLatency;
     if (toProbe.isNotEmpty) {
       try {
-        var creds = await store.readProxyCredentials() ??
+        var creds = await store.readProxyCredentials(provider: session.providerId) ??
             await provider.fetchProxyCredentials(session);
         if (cancelled()) return false;
         logger.info('autopilot probing ${toProbe.length} candidate location(s) on port $primaryPort');

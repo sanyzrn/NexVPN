@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
@@ -93,7 +94,6 @@ class TunnelController {
     required VpnProvider provider,
     required TunnelEngine engine,
     required CredentialStore store,
-    SingboxConfigBuilder? configBuilder,
     HostLatencyProber? latencyProber,
     void Function(List<HostLatencyEntry>)? onHostsMeasured,
     Map<String, HostLatencyEntry> Function()? latencySnapshot,
@@ -109,10 +109,9 @@ class TunnelController {
     Duration? retryBackoffOverride,
     DateTime Function()? now,
     RedactedLogger? logger,
-  })  : _provider = provider,
+  })  :         _provider = provider,
         _engine = engine,
         _store = store,
-        _configBuilder = configBuilder ?? SingboxConfigBuilder(),
         _latencyProber = latencyProber,
         _onHostsMeasured = onHostsMeasured,
         _latencySnapshot = latencySnapshot,
@@ -142,7 +141,6 @@ class TunnelController {
   final VpnProvider _provider;
   final TunnelEngine _engine;
   final CredentialStore _store;
-  final SingboxConfigBuilder _configBuilder;
   final HostLatencyProber? _latencyProber;
   final void Function(List<HostLatencyEntry>)? _onHostsMeasured;
   final Map<String, HostLatencyEntry> Function()? _latencySnapshot;
@@ -296,8 +294,11 @@ class TunnelController {
     _notify();
   }
 
-  List<int> get candidatePorts =>
-      _portMode.candidatePorts(preferredWorkingPort: _workingPort);
+  List<int> get candidatePorts => _provider.candidatePorts(
+        portMode: _portMode,
+        workingPort: _workingPort,
+        node: _connectedNode ?? _node,
+      );
 
   void _cancelHealthTimers() {
     _healthTimer?.cancel();
@@ -444,7 +445,12 @@ class TunnelController {
     try {
       final creds = await _provider.fetchProxyCredentials(session);
       if (gen != _opGen || _manualDisconnect) return;
-      final port = _activePort ?? _portMode.primaryPort;
+      final port = _activePort ??
+          _provider.candidatePorts(
+            portMode: _portMode,
+            workingPort: _workingPort,
+            node: node,
+          ).first;
       await _startAndProbe(
         gen,
         node,
@@ -836,7 +842,13 @@ class TunnelController {
     for (var i = 0; i < maxDcAttempts; i++) {
       final attempt = dcAttempts[i];
       final measured = _latencySnapshot?.call()[attempt.node.hostname];
-      final ports = candidatePorts.toList();
+      final ports = _provider
+          .candidatePorts(
+            portMode: _portMode,
+            workingPort: _workingPort,
+            node: attempt.node,
+          )
+          .toList();
       final preferred = measured?.port;
       if (preferred != null && measured!.isFresh() &&
           measured.state == HostLatencyState.reachable && ports.contains(preferred)) {
@@ -1089,10 +1101,31 @@ class TunnelController {
     required bool forceRefresh,
   }) async {
     if (!forceRefresh) {
-      final cached = await _store.readProxyCredentials();
-      if (cached != null) return cached;
+      final cached = await _store.readProxyCredentials(provider: session.providerId);
+      if (cached != null && _credentialsUsable(cached)) return cached;
     }
     return _provider.fetchProxyCredentials(session);
+  }
+
+  /// Bearer ProxyPass JWTs are rotated before expiry; decode only the payload
+  /// `exp` claim (never logging the token) so cached credentials are skipped
+  /// when they are near/past expiry.
+  bool _credentialsUsable(ProxyCredentials credentials) {
+    if (!credentials.isBearer) return true;
+    final token = credentials.bearerToken!.trim();
+    final parts = token.split('.');
+    if (parts.length < 2) return false;
+    try {
+      final payload = utf8.decode(base64Url.decode(base64Url.normalize(parts[1])));
+      final decoded = jsonDecode(payload);
+      if (decoded is! Map) return false;
+      final exp = (decoded['exp'] as num?)?.toInt();
+      if (exp == null) return false;
+      final nowSeconds = _now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      return exp > nowSeconds + 60;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _attemptFailed(int gen, AppError error) async {
@@ -1134,22 +1167,28 @@ class TunnelController {
     required bool preferReload,
   }) async {
     final extraDomains = _extraRemoteDomains?.call() ?? const <String>[];
-    final configJson = _configBuilder.buildJson(
-      hostname: node.hostname,
-      username: credentials.username,
-      password: credentials.password,
-      port: port,
-      siblingHostnames: siblingHostnames,
-      extraRemoteDomains: extraDomains,
-    );
-    final probeConfigJson = _configBuilder.buildProbeJson(
-      hostname: node.hostname,
-      username: credentials.username,
-      password: credentials.password,
-      port: port,
-      siblingHostnames: siblingHostnames,
-      extraRemoteDomains: extraDomains,
-    );
+    late String configJson;
+    late String probeConfigJson;
+    try {
+      configJson = _provider.buildTunnelConfig(
+        node: node,
+        credentials: credentials,
+        port: port,
+        siblingHostnames: siblingHostnames,
+        extraRemoteDomains: extraDomains,
+      );
+      probeConfigJson = _provider.buildProbeConfig(
+        node: node,
+        credentials: credentials,
+        port: port,
+        siblingHostnames: siblingHostnames,
+        extraRemoteDomains: extraDomains,
+      );
+    } on AppError {
+      rethrow;
+    } catch (err) {
+      throw AppError(AppErrorCode.coreStartFailed, detail: RedactedLogger.redact(err.toString()));
+    }
     final startWatch = Stopwatch()..start();
     _phase = preferReload ? TunnelPhase.switchingServer : TunnelPhase.startingCore;
     _notify();

@@ -20,6 +20,7 @@ type HostLatencyRequest struct {
 	Port         int      `json:"port,omitempty"`
 	Username     string   `json:"username"`
 	Password     string   `json:"password"`
+	BearerToken  string   `json:"bearer_token,omitempty"`
 	Target       string   `json:"target,omitempty"`
 	TimeoutMs    int      `json:"timeout_ms,omitempty"`
 	Concurrency  int      `json:"concurrency,omitempty"`
@@ -62,7 +63,7 @@ func ProbeHostLatency(
 	targetHost string,
 	timeout time.Duration,
 ) HostLatencyResult {
-	return probeHostLatencyWithBypass(parent, host, port, username, password, targetHost, timeout, 0)
+	return probeHostLatencyWithBypass(parent, host, port, username, password, "", targetHost, timeout, 0)
 }
 
 func probeHostLatencyWithBypass(
@@ -71,6 +72,7 @@ func probeHostLatencyWithBypass(
 	port int,
 	username string,
 	password string,
+	bearerToken string,
 	targetHost string,
 	timeout time.Duration,
 	bypassIfaceIdx int,
@@ -171,7 +173,7 @@ func probeHostLatencyWithBypass(
 	}
 	res.ProxyTLSMs = int64Ptr(time.Since(tlsStart).Milliseconds())
 
-	// HTTP CONNECT + Basic proxy authentication.
+	// HTTP CONNECT + proxy authentication (Bearer token or Basic credentials).
 	authStart := time.Now()
 	var reqBuf strings.Builder
 	reqBuf.WriteString("CONNECT ")
@@ -179,7 +181,12 @@ func probeHostLatencyWithBypass(
 	reqBuf.WriteString(" HTTP/1.1\r\nHost: ")
 	reqBuf.WriteString(targetAddr)
 	reqBuf.WriteString("\r\nProxy-Connection: Keep-Alive\r\n")
-	if username != "" {
+	switch {
+	case bearerToken != "":
+		reqBuf.WriteString("Proxy-Authorization: Bearer ")
+		reqBuf.WriteString(strings.TrimSpace(bearerToken))
+		reqBuf.WriteString("\r\n")
+	case username != "":
 		token := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
 		reqBuf.WriteString("Proxy-Authorization: Basic ")
 		reqBuf.WriteString(token)
@@ -314,7 +321,7 @@ func ProbeHostsBatch(
 				if ctx.Err() != nil {
 					return
 				}
-				r := probeHostLatencyWithBypass(ctx, host, port, req.Username, req.Password, target, timeout, bypassIfaceIdx)
+				r := probeHostLatencyWithBypass(ctx, host, port, req.Username, req.Password, req.BearerToken, target, timeout, bypassIfaceIdx)
 				if ctx.Err() != nil && !r.OK {
 					return
 				}

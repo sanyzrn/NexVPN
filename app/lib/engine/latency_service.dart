@@ -185,8 +185,9 @@ class PlatformHostLatencyProber implements HostLatencyProber {
     final req = jsonEncode(<String, dynamic>{
       'hosts': cleanHosts,
       'port': port,
-      'username': credentials.username,
-      'password': credentials.password,
+      if (credentials.isBearer) 'bearer_token': credentials.bearerToken,
+      'username': credentials.isBearer ? '' : credentials.username,
+      'password': credentials.isBearer ? '' : credentials.password,
       'target': targetHost,
       'timeout_ms': timeoutMs,
       'concurrency': concurrency,

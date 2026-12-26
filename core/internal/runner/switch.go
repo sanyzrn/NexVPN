@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,8 +89,15 @@ func (s *proxySlot) prepare(members []option.Outbound) (*pool, error) {
 			continue
 		}
 		h := ob.Options.(*option.HTTPOutboundOptions)
-		if h.TLS == nil || !h.TLS.Enabled || h.TLS.Insecure || h.TLS.ServerName == "" || (h.ServerPort != 443 && h.ServerPort != 9443) || h.Detour != "" {
+		if h.TLS == nil || !h.TLS.Enabled || h.TLS.Insecure || h.TLS.ServerName == "" || !isAllowedHTTPProxyPort(int(h.ServerPort)) || h.Detour != "" {
 			return nil, errors.New("invalid HTTPS proxy")
+		}
+		if headers := h.Headers.Build(); headers != nil {
+			for key, values := range headers {
+				if !strings.EqualFold(key, "Proxy-Authorization") || len(values) != 1 || !isAllowedBearerHeaderValue(values[0]) || h.Username != "" {
+					return nil, errors.New("invalid HTTPS proxy headers")
+				}
+			}
 		}
 		// Never allow a failed bootstrap to fall through to an unfiltered local lookup.
 		if !isResolvedProxy(h) {

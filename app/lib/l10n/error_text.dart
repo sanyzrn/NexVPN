@@ -12,6 +12,8 @@ String localizeAppError(AppLocalizations l, AppErrorCode code) {
       return l.errorInvalidCredentials;
     case AppErrorCode.rateLimited:
       return l.errorRateLimited;
+    case AppErrorCode.quotaExceeded:
+      return l.errorQuotaExceeded;
     case AppErrorCode.sessionInvalid:
       return l.errorSessionInvalid;
     case AppErrorCode.sessionExpired:

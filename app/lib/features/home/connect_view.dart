@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/config/singbox_config_builder.dart';
 import '../../core/domain/app_error.dart';
 import '../../core/domain/connection_state.dart';
+import '../../core/domain/provider_metadata.dart';
 import '../../core/domain/server_node.dart';
 import '../../core/domain/tunnel_engine.dart';
 import '../../core/domain/vpn_provider.dart';
@@ -13,6 +14,7 @@ import '../../engine/tunnel_controller.dart';
 import '../../l10n/error_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/auth_controller.dart';
+import '../../state/providers.dart';
 import '../../state/settings_controller.dart';
 import '../../state/tunnel_provider.dart';
 import '../../theme/app_theme.dart';
@@ -106,7 +108,14 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     }
   }
 
-  String _phaseSubtitle(AppLocalizations l, TunnelSnapshot tunnel, ProxyPortMode portMode) {
+  String _phaseSubtitle(
+    AppLocalizations l,
+    TunnelSnapshot tunnel,
+    ProxyPortMode portMode,
+    String protocolName,
+    bool supportsPortSelection,
+    int defaultPort,
+  ) {
     if (tunnel.isCancelling) return l.phaseCancellingText;
     switch (tunnel.state) {
       case TunnelState.connecting:
@@ -125,18 +134,20 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
       case TunnelState.disconnecting:
         return l.phaseCancellingText;
       case TunnelState.connected:
-        final portText = tunnel.activePort ?? portMode.primaryPort;
+        final portText = tunnel.activePort ?? defaultPort;
         if (tunnel.lastSwitchReason == 'traffic_lost') {
           return '${l.autoSwitchedNote} · $portText';
         }
-        return '${l.protocolName} · $portText';
+        return '$protocolName · $portText';
       case TunnelState.error:
         return tunnel.error != null ? localizeAppError(l, tunnel.error!.code) : l.stateError;
       case TunnelState.disconnected:
-        final portText = portMode == ProxyPortMode.auto
-            ? '${l.proxyPortAuto} (443 / 9443)'
-            : '${portMode.primaryPort}';
-        return '${l.protocolName} · $portText';
+        final portText = !supportsPortSelection
+            ? '$defaultPort'
+            : (portMode == ProxyPortMode.auto
+                ? '${l.proxyPortAuto} (443 / 9443)'
+                : '${portMode.primaryPort}');
+        return '$protocolName · $portText';
     }
   }
 
@@ -147,6 +158,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     final tunnel = ref.watch(tunnelProvider);
     final auth = ref.watch(authProvider);
     final settings = ref.watch(settingsProvider);
+    final metadata = ref.watch(vpnProviderProvider).metadata;
     final session = auth.session;
     final state = tunnel.state;
     final probe = tunnel.probe;
@@ -204,12 +216,21 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
             ? '${tunnel.activePort}'
             : null);
 
-    final heroSubtitle = _phaseSubtitle(l, tunnel, settings.proxyPortMode);
+    final heroSubtitle = _phaseSubtitle(
+      l,
+      tunnel,
+      settings.proxyPortMode,
+      metadata.protocolName,
+      metadata.supportsPortSelection,
+      ref.read(vpnProviderProvider).defaultPort,
+    );
     final activePortLabel = tunnel.activePort != null
         ? '${tunnel.activePort}'
-        : (settings.proxyPortMode == ProxyPortMode.auto
-            ? '${l.proxyPortAuto} · 443/9443'
-            : '${settings.proxyPortMode.primaryPort}');
+        : (!metadata.supportsPortSelection
+            ? '${ref.read(vpnProviderProvider).defaultPort}'
+            : (settings.proxyPortMode == ProxyPortMode.auto
+                ? '${l.proxyPortAuto} · 443/9443'
+                : '${settings.proxyPortMode.primaryPort}'));
 
     return Column(
       children: [
@@ -235,6 +256,8 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                 _ServerPill(
                   node: node,
                   probe: probe,
+                  protocolName: metadata.protocolName,
+                  isFirefox: metadata.id == VpnProviderId.firefoxIpProtection,
                   onTap: widget.onOpenServers,
                 ),
                 if (session == null) ...[
@@ -371,7 +394,9 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                         label: l.activePortLabel,
                         value: tunnel.activePort != null
                             ? '${tunnel.activePort} · HTTPS CONNECT'
-                            : '${settings.proxyPortMode.primaryPort} · HTTPS CONNECT',
+                            : (!metadata.supportsPortSelection
+                                ? '${ref.read(vpnProviderProvider).defaultPort} · HTTPS CONNECT'
+                                : '${settings.proxyPortMode.primaryPort} · HTTPS CONNECT'),
                         ltr: true,
                       ),
                       if (tunnel.tunAddress != null && tunnel.tunAddress!.isNotEmpty) ...[
@@ -737,11 +762,15 @@ class _ServerPill extends StatelessWidget {
   const _ServerPill({
     required this.node,
     required this.probe,
+    required this.protocolName,
+    required this.isFirefox,
     required this.onTap,
   });
 
   final ServerNode? node;
   final ProbeResult? probe;
+  final String protocolName;
+  final bool isFirefox;
   final VoidCallback onTap;
 
   @override
@@ -778,8 +807,8 @@ class _ServerPill extends StatelessWidget {
                   const SizedBox(height: 1),
                   Text(
                     node == null
-                        ? l.bestLocationSubtitle
-                        : '${node.countryName} · ${l.protocolName}',
+                        ? (isFirefox ? l.bestLocationSubtitleFirefox : l.bestLocationSubtitle)
+                        : '${node.countryName} · $protocolName',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11, color: c.textMuted),

@@ -15,6 +15,39 @@ class AppLocalizationsEn extends AppLocalizations {
   String get protocolName => 'HTTPS Proxy';
 
   @override
+  String get providerLabel => 'VPN provider';
+
+  @override
+  String get providerWindscribe => 'Windscribe';
+
+  @override
+  String get providerFirefox => 'Firefox IP Protection';
+
+  @override
+  String get signInSubtitleFirefox => 'Sign in with your Mozilla account.';
+
+  @override
+  String get emailLabel => 'Email';
+
+  @override
+  String get emailHint => 'you@example.com';
+
+  @override
+  String get twoFactorHelpFirefox =>
+      'Enter the code from your email or authenticator app.';
+
+  @override
+  String get firefoxUnofficialNote =>
+      'Unofficial client. Not affiliated with Mozilla or Firefox.';
+
+  @override
+  String get firefoxPortHint =>
+      'Firefox IP Protection selects the HTTPS proxy port from the server list.';
+
+  @override
+  String get errorQuotaExceeded => 'Data quota exceeded for this account.';
+
+  @override
   String get signInTitle => 'Welcome back';
 
   @override
@@ -322,6 +355,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get bestLocationSubtitle => 'Let Windscribe pick the closest server.';
+
+  @override
+  String get bestLocationSubtitleFirefox =>
+      'Let Firefox IP Protection pick the closest server.';
 
   @override
   String get serverFreeTag => 'Free';

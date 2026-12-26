@@ -646,6 +646,33 @@ void main() {
     });
   }
 
+  testWidgets('provider selector switches the account form to Firefox IP Protection', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          credentialStoreProvider.overrideWithValue(InMemoryCredentialStore()),
+          tunnelEngineProvider.overrideWithValue(FakeTunnelEngine()),
+          latencyProberProvider.overrideWithValue(_FakeLatencyProber()),
+        ],
+        child: const NexVpnApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openAccountInSettings(tester);
+    expect(find.byKey(const Key('providerSegmented')), findsOneWidget);
+    expect(find.text('Sign in with your Windscribe account.'), findsOneWidget);
+
+    await tester.tap(find.text('Firefox IP Protection'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in with your Mozilla account.'), findsOneWidget);
+    expect(find.text('Email'), findsOneWidget);
+    expect(find.text('Unofficial client. Not affiliated with Mozilla or Firefox.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Cancel button cancels an in-flight manual connect despite pending connect action', (tester) async {
     final store = InMemoryCredentialStore();
     await store.writeSessionAuthHash('session-hash-123');

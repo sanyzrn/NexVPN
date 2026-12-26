@@ -86,6 +86,7 @@ class ServerNode {
     required this.health,
     required this.isPro,
     required this.locked,
+    this.port = 0,
   });
 
   final int dcId;
@@ -101,9 +102,12 @@ class ServerNode {
   /// True when the account cannot use this node (Free account + Pro node).
   final bool locked;
 
+  /// Provider-defined proxy port. 0 means the provider default applies.
+  final int port;
+
   String get id => '$dcId/$hostname';
 
-  ServerNode copyWith({bool? locked}) => ServerNode(
+  ServerNode copyWith({bool? locked, int? port}) => ServerNode(
         dcId: dcId,
         city: city,
         nick: nick,
@@ -114,6 +118,7 @@ class ServerNode {
         health: health,
         isPro: isPro,
         locked: locked ?? this.locked,
+        port: port ?? this.port,
       );
 }
 

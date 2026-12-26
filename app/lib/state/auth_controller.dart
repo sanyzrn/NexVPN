@@ -108,13 +108,19 @@ class AuthNotifier extends Notifier<AuthState> {
   @override
   AuthState build() {
     _disposed = false;
+    // Rebuild and restore scoped credentials whenever the active provider
+    // changes. The increment makes any in-flight restore from the previous
+    // provider stale.
+    ref.watch(activeProviderIdProvider);
+    _refreshGen = null;
+    _lastAutoRefreshAttempt = null;
     ref.onDispose(() {
       _disposed = true;
       ++_authGen;
       _cancelRetry();
       _clearPending();
     });
-    final gen = _authGen;
+    final gen = ++_authGen;
     Future.microtask(() => _restore(gen));
     return const AuthState(restoring: true);
   }
@@ -158,18 +164,19 @@ class AuthNotifier extends Notifier<AuthState> {
     final gen = expectedGen ?? _authGen;
     if (_disposed || gen != _authGen) return;
     final provider = ref.read(vpnProviderProvider);
+    final providerId = provider.providerId;
     final store = ref.read(credentialStoreProvider);
     final logger = ref.read(loggerProvider);
     AuthSession? cached;
     try {
-      final hash = await store.readSessionAuthHash();
+      final hash = await store.readSessionAuthHash(provider: providerId);
       if (_disposed || gen != _authGen) return;
       if (hash == null) {
         _cancelRetry();
         _set(const AuthState());
         return;
       }
-      final stored = await store.readCachedSession();
+      final stored = await store.readCachedSession(provider: providerId);
       if (_disposed || gen != _authGen) return;
       if (stored != null && stored.sessionAuthHash == hash) {
         cached = stored;
@@ -248,12 +255,13 @@ class AuthNotifier extends Notifier<AuthState> {
     final store = ref.read(credentialStoreProvider);
     final cache = ref.read(serverCacheProvider);
     final logger = ref.read(loggerProvider);
+    final providerId = ref.read(activeProviderIdProvider);
     logger.warn('clearing session due to ${err.code.name}');
     try {
       await ref.read(tunnelProvider.notifier).reset();
     } catch (_) {}
     try {
-      await store.clearAll();
+      await store.clearAll(provider: providerId);
     } catch (_) {}
     if (accountKey != null && accountKey.isNotEmpty) {
       try {
@@ -631,6 +639,7 @@ class AuthNotifier extends Notifier<AuthState> {
     final session = state.session;
     _set(const AuthState(busy: true));
     final provider = ref.read(vpnProviderProvider);
+    final providerId = session?.providerId ?? provider.providerId;
     final store = ref.read(credentialStoreProvider);
     final cache = ref.read(serverCacheProvider);
     final logger = ref.read(loggerProvider);
@@ -653,7 +662,7 @@ class AuthNotifier extends Notifier<AuthState> {
       await cache.clearLegacy();
     } catch (_) {}
     try {
-      await store.clearAll();
+      await store.clearAll(provider: providerId);
     } catch (_) {
       logger.warn('secure storage clear failed');
     }

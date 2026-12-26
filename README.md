@@ -3,11 +3,21 @@
 <img src="app/assets/icons/nexvpn_mark.png" width="112" alt="NexVPN ribbon logo">
 
 Independent VPN client for Windows and Android (Flutter UI + trimmed
-`SagerNet/sing-box` Go core). Version 1 implements only the **Windscribe
-HTTPS Proxy** mode (the HTTPS `CONNECT` proxy used by the official
-Windscribe browser extension).
+`SagerNet/sing-box` Go core) with two selectable providers:
 
-> Unofficial project. Not affiliated with Windscribe or SagerNet.
+- **Windscribe HTTPS Proxy** (the HTTPS `CONNECT` proxy used by the official
+  Windscribe browser extension, ports 443/9443 with Basic proxy credentials).
+- **Firefox IP Protection** (Mozilla FxA OAuth login, Guardian account
+  activation/quota, Remote Settings server list, and HTTPS `CONNECT` on port
+  2499/443 with a short-lived Guardian ProxyPass bearer JWT).
+
+The provider architecture is extensible: each provider supplies its own
+authentication/account lifecycle, server catalog, credential issuance, port
+policy, and sing-box config builder while sharing the tunnel state machine,
+latency probing, autopilot, cache, and platform engines.
+
+> Unofficial project. Not affiliated with Windscribe, SagerNet, Mozilla or
+> Firefox.
 > Licensed under GPL-3.0-or-later. See `THIRD_PARTY_NOTICES.md`.
 
 ## Visual identity

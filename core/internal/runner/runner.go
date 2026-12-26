@@ -76,11 +76,12 @@ type ProbeResult struct {
 // proxySpec stores the minimal active HTTP proxy outbound fields in memory
 // for diagnostic phase probing. Cleared on Stop().
 type proxySpec struct {
-	server     string
-	serverPort uint16
-	username   string
-	password   string
-	tlsEnabled bool
+	server      string
+	serverPort  uint16
+	username    string
+	password    string
+	bearerToken string
+	tlsEnabled  bool
 	serverName string
 	insecure   bool
 }
@@ -136,14 +137,22 @@ func specFromHTTP(httpOpts *option.HTTPOutboundOptions) *proxySpec {
 	if serverName == "" {
 		serverName = httpOpts.Server
 	}
+	bearerToken := ""
+	if headers := httpOpts.Headers.Build(); headers != nil {
+		auth := strings.TrimSpace(headers.Get("Proxy-Authorization"))
+		if len(auth) > len("Bearer ") && strings.EqualFold(auth[:len("Bearer ")], "Bearer ") {
+			bearerToken = strings.TrimSpace(auth[len("Bearer "):])
+		}
+	}
 	return &proxySpec{
-		server:     httpOpts.Server,
-		serverPort: httpOpts.ServerPort,
-		username:   httpOpts.Username,
-		password:   httpOpts.Password,
-		tlsEnabled: tlsOpts.Enabled,
-		serverName: serverName,
-		insecure:   tlsOpts.Insecure,
+		server:      httpOpts.Server,
+		serverPort:  httpOpts.ServerPort,
+		username:    httpOpts.Username,
+		password:    httpOpts.Password,
+		bearerToken: bearerToken,
+		tlsEnabled:  tlsOpts.Enabled,
+		serverName:  serverName,
+		insecure:    tlsOpts.Insecure,
 	}
 }
 
@@ -263,6 +272,7 @@ func (r *Runner) stopLocked() error {
 	if r.spec != nil {
 		r.spec.password = ""
 		r.spec.username = ""
+		r.spec.bearerToken = ""
 		r.spec = nil
 	}
 	if r.instance == nil {
@@ -496,7 +506,7 @@ func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, t
 		proxyConn = pTLS
 	}
 
-	// Phase 4: HTTP CONNECT + proxy Basic auth.
+	// Phase 4: HTTP CONNECT + proxy authentication (Bearer or Basic).
 	authStart := time.Now()
 	var reqBuf strings.Builder
 	reqBuf.WriteString("CONNECT ")
@@ -504,7 +514,12 @@ func (r *Runner) ProbeProxyDetailed(parent context.Context, targetHost string, t
 	reqBuf.WriteString(" HTTP/1.1\r\nHost: ")
 	reqBuf.WriteString(targetAddr)
 	reqBuf.WriteString("\r\nProxy-Connection: Keep-Alive\r\n")
-	if spec.username != "" {
+	switch {
+	case spec.bearerToken != "":
+		reqBuf.WriteString("Proxy-Authorization: Bearer ")
+		reqBuf.WriteString(spec.bearerToken)
+		reqBuf.WriteString("\r\n")
+	case spec.username != "":
 		token := base64.StdEncoding.EncodeToString([]byte(spec.username + ":" + spec.password))
 		reqBuf.WriteString("Proxy-Authorization: Basic ")
 		reqBuf.WriteString(token)
@@ -771,8 +786,11 @@ func redactProbeError(err error) string {
 		return ""
 	}
 	msg := err.Error()
-	if idx := strings.Index(msg, "Basic "); idx >= 0 {
-		msg = msg[:idx] + "Basic <redacted>"
+	for _, scheme := range []string{"Basic ", "Bearer "} {
+		lower := strings.ToLower(msg)
+		if idx := strings.Index(lower, strings.ToLower(scheme)); idx >= 0 {
+			msg = msg[:idx] + scheme + "<redacted>"
+		}
 	}
 	if len(msg) > 300 {
 		msg = msg[:300]

@@ -109,6 +109,7 @@ class ServerCatalogCache {
               health: (m['h'] as num?)?.toInt() ?? 0,
               isPro: isPro,
               locked: proLocked || m['locked'] == true,
+              port: (m['port'] as num?)?.toInt() ?? 0,
             );
           })
           .where((n) => n.hostname.isNotEmpty)
@@ -145,6 +146,7 @@ class ServerCatalogCache {
               'h': n.health,
               'pro': n.isPro,
               'locked': n.locked,
+              'port': n.port,
             })
         .toList(growable: false);
     // Enqueue the entire snapshot before yielding to a login or sign-out.

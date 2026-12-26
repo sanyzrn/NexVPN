@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import '../config/singbox_config_builder.dart';
+import 'provider_metadata.dart';
 import 'server_node.dart';
 
 /// Adapter key/value auth session persisted after login.
@@ -16,8 +18,13 @@ class AuthSession {
     required this.locHash,
     this.alc = const [],
     this.lastVerifiedAt,
+    this.providerId = VpnProviderId.windscribe,
+    this.accessToken,
+    this.refreshToken,
+    this.accessTokenExpiresAt,
   });
 
+  final VpnProviderId providerId;
   final String username;
   final String sessionAuthHash;
   final bool isPremium;
@@ -40,31 +47,63 @@ class AuthSession {
   /// Timestamp of the last successful live verification against the provider API.
   final DateTime? lastVerifiedAt;
 
+  /// OAuth tokens for providers that issue bearer credentials (Firefox).
+  /// Never logged; persisted only by the provider-scoped secure store.
+  final String? accessToken;
+  final String? refreshToken;
+  final DateTime? accessTokenExpiresAt;
+
   bool get isUnlimited => trafficMax < 0;
   bool get isActive => status == 1;
 
   /// Stable, non-PII account identifier used to scope local server caches
   /// without storing raw usernames in SharedPreferences.
   String get accountKey {
-    final seed = username.trim().toLowerCase().isNotEmpty
+    final base = username.trim().toLowerCase().isNotEmpty
         ? 'u:${username.trim().toLowerCase()}'
         : 'h:$sessionAuthHash';
+    final seed = providerId == VpnProviderId.windscribe
+        ? base
+        : '${providerId.storageId}:$base';
     return sha256.convert(utf8.encode(seed)).toString().substring(0, 24);
   }
 
-  AuthSession copyWith({DateTime? lastVerifiedAt}) => AuthSession(
-        username: username,
-        sessionAuthHash: sessionAuthHash,
-        isPremium: isPremium,
-        status: status,
-        trafficUsed: trafficUsed,
-        trafficMax: trafficMax,
-        locHash: locHash,
-        alc: alc,
+  AuthSession copyWith({
+    VpnProviderId? providerId,
+    String? username,
+    String? sessionAuthHash,
+    bool? isPremium,
+    int? status,
+    int? trafficUsed,
+    int? trafficMax,
+    String? locHash,
+    List<String>? alc,
+    DateTime? lastVerifiedAt,
+    String? accessToken,
+    String? refreshToken,
+    DateTime? accessTokenExpiresAt,
+    bool clearAccessToken = false,
+    bool clearRefreshToken = false,
+  }) => AuthSession(
+        providerId: providerId ?? this.providerId,
+        username: username ?? this.username,
+        sessionAuthHash: sessionAuthHash ?? this.sessionAuthHash,
+        isPremium: isPremium ?? this.isPremium,
+        status: status ?? this.status,
+        trafficUsed: trafficUsed ?? this.trafficUsed,
+        trafficMax: trafficMax ?? this.trafficMax,
+        locHash: locHash ?? this.locHash,
+        alc: alc ?? this.alc,
         lastVerifiedAt: lastVerifiedAt ?? this.lastVerifiedAt,
+        accessToken: clearAccessToken ? null : (accessToken ?? this.accessToken),
+        refreshToken: clearRefreshToken ? null : (refreshToken ?? this.refreshToken),
+        accessTokenExpiresAt: clearAccessToken
+            ? null
+            : (accessTokenExpiresAt ?? this.accessTokenExpiresAt),
       );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
+        'provider': providerId.storageId,
         'username': username,
         'session_auth_hash': sessionAuthHash,
         'is_premium': isPremium,
@@ -74,6 +113,10 @@ class AuthSession {
         'loc_hash': locHash,
         'alc': alc,
         if (lastVerifiedAt != null) 'last_verified_ms': lastVerifiedAt!.millisecondsSinceEpoch,
+        if (accessToken != null) 'access_token': accessToken,
+        if (refreshToken != null) 'refresh_token': refreshToken,
+        if (accessTokenExpiresAt != null)
+          'access_token_expires_ms': accessTokenExpiresAt!.millisecondsSinceEpoch,
       };
 
   static AuthSession? fromJson(Map<String, dynamic> json) {
@@ -84,7 +127,9 @@ class AuthSession {
         ? rawAlc.map((e) => e.toString()).where((e) => e.isNotEmpty).toList(growable: false)
         : const <String>[];
     final verifiedMs = (json['last_verified_ms'] as num?)?.toInt();
+    final expiresMs = (json['access_token_expires_ms'] as num?)?.toInt();
     return AuthSession(
+      providerId: VpnProviderId.fromStorage(json['provider']?.toString()),
       username: (json['username'] ?? '').toString(),
       sessionAuthHash: hash,
       isPremium: json['is_premium'] == true,
@@ -94,15 +139,28 @@ class AuthSession {
       locHash: (json['loc_hash'] ?? '').toString(),
       alc: alc,
       lastVerifiedAt: verifiedMs != null ? DateTime.fromMillisecondsSinceEpoch(verifiedMs) : null,
+      accessToken: json['access_token']?.toString(),
+      refreshToken: json['refresh_token']?.toString(),
+      accessTokenExpiresAt: expiresMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(expiresMs, isUtc: true)
+          : null,
     );
   }
 }
 
-/// Plain proxy credentials after Base64 decoding.
+/// Plain proxy credentials after Base64 decoding, or a bearer token for
+/// providers such as Firefox IP Protection.
 class ProxyCredentials {
-  const ProxyCredentials({required this.username, required this.password});
+  const ProxyCredentials({required this.username, required this.password, this.bearerToken});
+  const ProxyCredentials.bearer(String token)
+      : username = '',
+        password = '',
+        bearerToken = token;
   final String username;
   final String password;
+  final String? bearerToken;
+
+  bool get isBearer => bearerToken != null && bearerToken!.isNotEmpty;
 }
 
 class BestLocation {
@@ -172,8 +230,45 @@ class LoginResult {
   final Object? error;
 }
 
-/// Provider-agnostic VPN backend interface. v1 ships only Windscribe.
+/// Provider-agnostic VPN backend interface.
 abstract class VpnProvider {
+  VpnProviderId get providerId;
+  ProviderMetadata get metadata;
+
+  /// Default proxy port used by this provider.
+  int get defaultPort;
+
+  /// Candidate proxy ports for a target server (node-aware for providers
+  /// whose server list defines the port, such as Firefox IP Protection).
+  List<int> candidatePorts({
+    required ProxyPortMode portMode,
+    int? workingPort,
+    ServerNode? node,
+  });
+
+  /// Builds the full sing-box TUN config for [node]/[port].
+  String buildTunnelConfig({
+    required ServerNode node,
+    required ProxyCredentials credentials,
+    required int port,
+    required List<String> siblingHostnames,
+    List<String> extraRemoteDomains = const <String>[],
+    String? tunAddress,
+  });
+
+  /// Builds the probe-only sing-box config (no TUN inbound).
+  String buildProbeConfig({
+    required ServerNode node,
+    required ProxyCredentials credentials,
+    required int port,
+    required List<String> siblingHostnames,
+    List<String> extraRemoteDomains = const <String>[],
+  });
+
+  /// Provider-specific control-plane domains that must resolve through the
+  /// remote DNS while the tunnel is active.
+  List<String> get extraRemoteDomains;
+
   /// Step 1: fetch the login auth token. Returns a captcha challenge when
   /// Windscribe asks for one; otherwise continues to session creation.
   /// Pass [twoFactorCode] when re-acquiring a fresh token after a 2FA prompt

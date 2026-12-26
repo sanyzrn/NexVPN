@@ -1,7 +1,7 @@
 # Third-Party Notices
 
 NexVPN is an independent, unofficial client. It is not affiliated with,
-endorsed by, or associated with Windscribe or SagerNet.
+endorsed by, or associated with Windscribe, SagerNet, Mozilla or Firefox.
 
 ## SagerNet/sing-box
 
@@ -23,6 +23,20 @@ endorsed by, or associated with Windscribe or SagerNet.
   server list, `ServerCredentials` Base64 encoding). No Windscribe code is
   bundled. The Windscribe name is used only to describe protocol
   compatibility.
+
+## Firefox IP Protection protocol references
+
+- Official Firefox source (Mozilla, MPL-2.0): FxA onepw/Hawk authentication,
+  OAuth token scopes, Guardian VPN endpoints (`/api/v1/fpn/status`,
+  `/api/v1/fpn/activate`, `/api/v1/fpn/token`), and the Mozilla Remote
+  Settings `vpn-serverlist` collection. NexVPN implements the publicly
+  documented HTTP/JSON protocol in its own Dart code; no Mozilla or Firefox
+  source code or assets are bundled. Firefox and Mozilla are trademarks of
+  the Mozilla Foundation; the names are used only to describe compatibility.
+- `armanlife/arman-vpn-client` (GPL-3.0) and `Diercohen/foxhole-vpn` (MIT):
+  studied as protocol-behavior references for FxA Hawk requests, 2FA flow,
+  Guardian recovery, and server-list parsing. No source code from either
+  project is copied or bundled.
 
 ## Fonts: Vazirmatn
 

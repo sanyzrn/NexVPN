@@ -32,6 +32,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final c = context.colors;
     final auth = ref.watch(authProvider);
     final settings = ref.watch(settingsProvider);
+    final metadata = ref.watch(vpnProviderProvider).metadata;
     final logger = ref.watch(loggerProvider);
     final versionAsync = ref.watch(appVersionProvider);
     final session = auth.session;
@@ -68,7 +69,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         CompactExpansion(
           icon: Icons.tune_rounded,
           title: l.connectionSection,
-          subtitle: '${settings.proxyPortMode == ProxyPortMode.auto ? l.proxyPortAuto : settings.proxyPortMode.primaryPort} · ${settings.autoSwitchEnabled ? l.autoSwitchActiveBadge(settings.autoSwitchIntervalSeconds) : l.autoSwitchOff}',
+          subtitle: '${metadata.supportsPortSelection ? (settings.proxyPortMode == ProxyPortMode.auto ? l.proxyPortAuto : settings.proxyPortMode.primaryPort) : '${ref.read(vpnProviderProvider).defaultPort}'} · ${settings.autoSwitchEnabled ? l.autoSwitchActiveBadge(settings.autoSwitchIntervalSeconds) : l.autoSwitchOff}',
           child: const ConnectionControls(),
         ),
         const SizedBox(height: 8),
