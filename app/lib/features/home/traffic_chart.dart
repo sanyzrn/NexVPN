@@ -10,7 +10,7 @@ import '../../widgets/ui.dart';
 
 typedef Rate = ({double down, double up});
 
-String formatBytes(double value) {
+String _formatRateBytes(double value) {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   var i = 0;
   while (value >= 1024 && i < units.length - 1) {
@@ -90,7 +90,7 @@ class _TrafficChartState extends ConsumerState<TrafficChart> {
                 Flexible(
                   child: FittedBox(
                     child: Text(
-                      '${pair.$1} ${pair.$2 == null ? "—" : "${formatBytes(pair.$2!)}/s"}',
+                      '${pair.$1} ${pair.$2 == null ? "—" : "${_formatRateBytes(pair.$2!)}/s"}',
                       style: TextStyle(
                         fontWeight: FontWeight.w600,
                         color: pair.$3,
@@ -104,7 +104,7 @@ class _TrafficChartState extends ConsumerState<TrafficChart> {
                   child: Text(
                     down == null
                         ? 'Session —'
-                        : 'Σ ${formatBytes((down! + up!).toDouble())}',
+                        : 'Σ ${_formatRateBytes((down! + up!).toDouble())}',
                     style: const TextStyle(fontSize: 12),
                   ),
                 ),

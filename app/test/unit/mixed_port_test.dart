@@ -10,6 +10,8 @@ import 'package:nexvpn/core/domain/tunnel_engine.dart';
 import 'package:nexvpn/core/domain/vpn_provider.dart';
 import 'package:nexvpn/core/storage/secure_credential_store.dart';
 import 'package:nexvpn/engine/latency_service.dart';
+import 'package:nexvpn/engine/tunnel_controller.dart';
+import 'package:nexvpn/state/catalog.dart';
 import 'package:nexvpn/providers/firefox/firefox_config_builder.dart';
 import 'package:nexvpn/state/auth_controller.dart';
 import 'package:nexvpn/state/latency_provider.dart';
@@ -216,6 +218,62 @@ Future<ProviderContainer> _container({
 }
 
 void main() {
+  test('Same DC IDs remain isolated and favorites survive a new container', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    ProviderContainer make() => ProviderContainer(overrides: [sharedPreferencesProvider.overrideWithValue(prefs)]);
+    final node = _node(dcId: 7, cc: 'NL', host: 'nl.example.com', port: 443);
+    final a = CatalogEntry(VpnProviderId.windscribe, 'one', node);
+    final b = CatalogEntry(VpnProviderId.firefoxIpProtection, 'two', node);
+    expect(a.id, isNot(b.id));
+    final first = make();
+    await first.read(favoritesProvider.notifier).toggle(a.favoriteKey);
+    first.dispose();
+    final second = make();
+    addTearDown(second.dispose);
+    expect(second.read(favoritesProvider), {a.favoriteKey});
+    expect(second.read(favoritesProvider), isNot(contains(b.favoriteKey)));
+    await second.read(favoritesProvider.notifier).toggle(a.favoriteKey);
+    expect(second.read(favoritesProvider), isEmpty);
+  });
+
+  test('Ranking ignores locked, stale and wrong-port measurements', () {
+    final node = _node(dcId: 1, cc: 'NL', host: 'nl.example.com', port: 2499);
+    final entries = [for (final key in ['locked', 'stale', 'port', 'ok'])
+      CatalogEntry(VpnProviderId.firefoxIpProtection, key, node.copyWith(locked: key == 'locked'))];
+    final best = rankServers(entries, (e) => HostLatencyEntry(
+      host: node.hostname, port: e.account == 'port' ? 443 : 2499,
+      state: HostLatencyState.reachable, rttMs: e.account == 'ok' ? 90 : 5,
+      measuredAt: DateTime.now().subtract(Duration(minutes: e.account == 'stale' ? 8 : 0))));
+    expect(best?.entry.account, 'ok');
+  });
+
+  test('Cross-service handoff retains the previous account on failure and commits only after verification', () async {
+    final ws = _node(dcId: 1, cc: 'NL', host: 'ws.example.com', port: 443);
+    final ff = _node(dcId: 1, cc: 'DE', host: 'ff.example.com', port: 2499);
+    final firefox = _MixedPortProvider(session: _ffSession, nodes: [ff], credentials: ProxyCredentials.bearer(_jwt()));
+    final engine = FakeTunnelEngine();
+    final controller = TunnelController(provider: FakeVpnProvider(nodes:[ws]), engine:engine,
+        store:InMemoryCredentialStore(), initialAutoSwitchEnabled:false);
+    addTearDown(controller.dispose);
+    await controller.connect(session:testSession, node:ws);
+    expect(controller.state, TunnelState.connected);
+    engine.probeResults = [ProbeResult.failure(ProbeStatus.timeout, 'timeout')];
+    await controller.connect(service:firefox, session:_ffSession, node:ff);
+    expect(controller.serviceId, VpnProviderId.windscribe);
+    expect(controller.activeHost, ws.hostname);
+    expect(controller.connectedSession, testSession);
+    expect(engine.stops, 0);
+    engine.probeResults = [];
+    await controller.connect(service:firefox, session:_ffSession, node:ff);
+    expect(controller.activeHost, ff.hostname);
+    expect(controller.serviceId, VpnProviderId.firefoxIpProtection);
+    expect(controller.connectedSession, _ffSession);
+    expect(engine.reloadedConfigs.last, contains('Bearer '));
+    expect(engine.reloadedConfigs.last, isNot(contains(testCredentials.password)));
+    expect(engine.stops, 0);
+  });
+
   test('Autopilot probes each server on its own port and picks the fastest reachable', () async {
     final slow443 = _node(dcId: 1, cc: 'DE', host: 'only443.example.com', port: 443);
     final fast2499 = _node(dcId: 2, cc: 'NL', host: 'fast2499.example.com', port: 2499);

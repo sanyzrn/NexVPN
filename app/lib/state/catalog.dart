@@ -51,9 +51,9 @@ final catalogProvider = Provider<List<CatalogEntry>>((ref) {
       secondary ? otherVpnProvider : vpnProviderProvider,
     );
     if (session.providerId != service.providerId) continue;
+    final key = session.accountKey;
     for (final n in nodes) {
-      if (!n.locked)
-        result.add(CatalogEntry(service.providerId, session.accountKey, n));
+      if (!n.locked) result.add(CatalogEntry(service.providerId, key, n));
     }
   }
   return result;
@@ -83,11 +83,13 @@ RankedServer? rankServers(
     final e = lookup(entry);
     if (e == null ||
         e.state != HostLatencyState.reachable ||
-        !e.isFresh(expectedPort: n.port > 0 ? n.port : null))
+        !e.isFresh(expectedPort: n.port > 0 ? n.port : null)) {
       continue;
+    }
     final ms = e.rttMs;
-    if (ms != null && ms > 0 && (best == null || ms < best.ms))
+    if (ms != null && ms > 0 && (best == null || ms < best.ms)) {
       best = (entry: entry, ms: ms);
+    }
   }
   return best;
 }
@@ -105,8 +107,9 @@ final fastestProvider = Provider<RankedServer?>((ref) {
     if (sample == null ||
         !(local ? service : other)
             .candidatePorts(portMode: mode, node: entry.node)
-            .contains(sample.port))
+            .contains(sample.port)) {
       return null;
+    }
     return sample;
   });
 });
@@ -124,8 +127,9 @@ class Favorites extends Notifier<Set<String>> {
     try {
       if (await ref
           .read(sharedPreferencesProvider)
-          .setStringList(key, next.toList()))
+          .setStringList(key, next.toList())) {
         return;
+      }
     } catch (_) {}
     if (ref.mounted && identical(state, next)) state = before;
   }
