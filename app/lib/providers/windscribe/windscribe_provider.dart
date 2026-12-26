@@ -1,4 +1,6 @@
+import '../../core/config/singbox_config_builder.dart';
 import '../../core/domain/app_error.dart';
+import '../../core/domain/provider_metadata.dart';
 import '../../core/domain/server_node.dart';
 import '../../core/domain/vpn_provider.dart';
 import '../../core/logging/redacted_logger.dart';
@@ -24,6 +26,69 @@ class WindscribeProvider implements VpnProvider {
   final WindscribeApiClient _client;
   final CredentialStore _store;
   final RedactedLogger? _logger;
+  final SingboxConfigBuilder _builder = SingboxConfigBuilder();
+
+  @override
+  VpnProviderId get providerId => VpnProviderId.windscribe;
+
+  @override
+  ProviderMetadata get metadata => const ProviderMetadata(
+        id: VpnProviderId.windscribe,
+        displayName: 'Windscribe',
+        protocolName: 'HTTPS Proxy',
+        supportsCaptcha: true,
+        supportsPortSelection: true,
+      );
+
+  @override
+  int get defaultPort => SingboxConfigBuilder.proxyPort;
+
+  @override
+  List<int> candidatePorts({
+    required ProxyPortMode portMode,
+    int? workingPort,
+    ServerNode? node,
+  }) =>
+      portMode.candidatePorts(preferredWorkingPort: workingPort);
+
+  @override
+  String buildTunnelConfig({
+    required ServerNode node,
+    required ProxyCredentials credentials,
+    required int port,
+    required List<String> siblingHostnames,
+    List<String> extraRemoteDomains = const <String>[],
+    String? tunAddress,
+  }) =>
+      _builder.buildJson(
+        hostname: node.hostname,
+        username: credentials.username,
+        password: credentials.password,
+        port: port,
+        siblingHostnames: siblingHostnames,
+        extraRemoteDomains: extraRemoteDomains,
+        tunAddress: tunAddress,
+      );
+
+  @override
+  String buildProbeConfig({
+    required ServerNode node,
+    required ProxyCredentials credentials,
+    required int port,
+    required List<String> siblingHostnames,
+    List<String> extraRemoteDomains = const <String>[],
+  }) =>
+      _builder.buildProbeJson(
+        hostname: node.hostname,
+        username: credentials.username,
+        password: credentials.password,
+        port: port,
+        siblingHostnames: siblingHostnames,
+        extraRemoteDomains: extraRemoteDomains,
+      );
+
+  @override
+  List<String> get extraRemoteDomains => _client.activeExtraApiDomains;
 
   @override
   Future<LoginResult> startLogin({
@@ -129,7 +194,7 @@ class WindscribeProvider implements VpnProvider {
 
   @override
   Future<AuthSession?> restoreSession() async {
-    final hash = await _store.readSessionAuthHash();
+    final hash = await _store.readSessionAuthHash(provider: providerId);
     if (hash == null) return null;
     final json = await _client.getSession(hash);
     final session = WindscribeModels.parseSession(json, fallbackSessionHash: hash).copyWith(
@@ -167,14 +232,18 @@ class WindscribeProvider implements VpnProvider {
   @override
   Future<ProxyCredentials> fetchProxyCredentials(AuthSession session) async {
     final credentials = await _client.serverCredentials(session.sessionAuthHash);
-    await _store.writeProxyCredentials(credentials, forSession: session.sessionAuthHash);
+    await _store.writeProxyCredentials(
+      credentials,
+      forSession: session.sessionAuthHash,
+      provider: providerId,
+    );
     return credentials;
   }
 
   @override
   Future<void> logout(AuthSession session) async {
     await _client.deleteSessionBestEffort(session.sessionAuthHash);
-    await _store.clearAll();
+    await _store.clearAll(provider: providerId);
     _logger?.info('signed out and cleared stored secrets');
   }
 }

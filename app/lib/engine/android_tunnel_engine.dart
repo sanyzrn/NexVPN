@@ -32,6 +32,12 @@ class AndroidTunnelEngine implements TunnelEngine {
           if (_events.isClosed || raw is! Map) return;
           final map = Map<String, dynamic>.from(raw);
           final kind = (map['event'] ?? 'status').toString();
+          if (kind == 'traffic') {
+            if (!_events.isClosed) {
+              _events.add(EngineEvent(kind: kind, down: map['down'] as int? ?? 0, up: map['up'] as int? ?? 0));
+            }
+            return;
+          }
           final state = map['state']?.toString();
           final message = map['message']?.toString();
           final tunAddr = map['tun_address']?.toString();

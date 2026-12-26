@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/config/singbox_config_builder.dart';
 import '../../core/domain/app_error.dart';
 import '../../core/domain/connection_state.dart';
+import '../../core/domain/provider_metadata.dart';
 import '../../core/domain/server_node.dart';
 import '../../core/domain/tunnel_engine.dart';
 import '../../core/domain/vpn_provider.dart';
@@ -13,11 +15,14 @@ import '../../engine/tunnel_controller.dart';
 import '../../l10n/error_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/auth_controller.dart';
+import '../../state/catalog.dart';
+import '../../state/providers.dart';
 import '../../state/settings_controller.dart';
 import '../../state/tunnel_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
 import 'connection_controls.dart';
+import 'traffic_chart.dart';
 import 'nexvpn_connect_button.dart';
 
 class ConnectView extends ConsumerStatefulWidget {
@@ -71,13 +76,14 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
       }
 
       final auth = ref.read(authProvider);
-      if (auth.session == null) {
+      if (auth.session == null && ref.read(otherAuthProvider).session == null) {
         widget.onOpenAccount();
         return;
       }
 
       final existingNode = tunnel.node;
-      if (existingNode != null) {
+      if (existingNode != null && auth.session?.isActive == true &&
+          ref.read(serversStateProvider).nodes.any((n) => !n.locked && n.id == existingNode.id)) {
         final servers = ref.read(serversStateProvider).nodes;
         final siblings = servers.where((s) => s.dcId == existingNode.dcId).toList(growable: false);
         await notifier.connect(existingNode, siblings: siblings);
@@ -106,7 +112,14 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     }
   }
 
-  String _phaseSubtitle(AppLocalizations l, TunnelSnapshot tunnel, ProxyPortMode portMode) {
+  String _phaseSubtitle(
+    AppLocalizations l,
+    TunnelSnapshot tunnel,
+    ProxyPortMode portMode,
+    String protocolName,
+    bool supportsPortSelection,
+    int defaultPort,
+  ) {
     if (tunnel.isCancelling) return l.phaseCancellingText;
     switch (tunnel.state) {
       case TunnelState.connecting:
@@ -125,18 +138,20 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
       case TunnelState.disconnecting:
         return l.phaseCancellingText;
       case TunnelState.connected:
-        final portText = tunnel.activePort ?? portMode.primaryPort;
+        final portText = tunnel.activePort ?? defaultPort;
         if (tunnel.lastSwitchReason == 'traffic_lost') {
           return '${l.autoSwitchedNote} · $portText';
         }
-        return '${l.protocolName} · $portText';
+        return '$protocolName · $portText';
       case TunnelState.error:
         return tunnel.error != null ? localizeAppError(l, tunnel.error!.code) : l.stateError;
       case TunnelState.disconnected:
-        final portText = portMode == ProxyPortMode.auto
-            ? '${l.proxyPortAuto} (443 / 9443)'
-            : '${portMode.primaryPort}';
-        return '${l.protocolName} · $portText';
+        final portText = !supportsPortSelection
+            ? '$defaultPort'
+            : (portMode == ProxyPortMode.auto
+                ? '${l.proxyPortAuto} (443 / 9443)'
+                : '${portMode.primaryPort}');
+        return '$protocolName · $portText';
     }
   }
 
@@ -147,7 +162,8 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     final tunnel = ref.watch(tunnelProvider);
     final auth = ref.watch(authProvider);
     final settings = ref.watch(settingsProvider);
-    final session = auth.session;
+    final metadata = ref.watch(vpnProviderProvider).metadata;
+    final session = auth.session ?? ref.watch(otherAuthProvider).session;
     final state = tunnel.state;
     final probe = tunnel.probe;
     final node = tunnel.node;
@@ -177,14 +193,14 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
             TunnelState.disconnected => l.orbConnect,
           };
 
-    final buttonSubtitle = tunnel.requiresDisconnect ? l.tapToDisconnect : tunnel.isCancelling
+    final buttonSubtitle = tunnel.requiresDisconnect ? 'Hold to disconnect' : tunnel.isCancelling
         ? l.phaseCancellingText
         : switch (state) {
             TunnelState.connected => tunnel.activePort != null
                 ? (probe?.rttMs != null
-                    ? '${l.tapToDisconnect} · ${tunnel.activePort} · ${formatLatency(probe!.rttMs!)}'
-                    : '${l.tapToDisconnect} · ${tunnel.activePort}')
-                : l.tapToDisconnect,
+                    ? 'Hold to disconnect · ${tunnel.activePort} · ${formatLatency(probe!.rttMs!)}'
+                    : 'Hold to disconnect · ${tunnel.activePort}')
+                : 'Hold to disconnect',
             TunnelState.connecting ||
             TunnelState.switching ||
             TunnelState.reconnecting =>
@@ -192,10 +208,10 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
             TunnelState.disconnecting => l.phaseCancellingText,
             TunnelState.error => tunnel.error != null
                 ? localizeAppError(l, tunnel.error!.code)
-                : l.tapToConnect,
+                : 'Hold to connect',
             TunnelState.disconnected => node != null
-                ? '${node.city} · ${l.tapToConnect}'
-                : l.tapToConnect,
+                ? '${node.city} · Hold to connect'
+                : 'Hold to connect',
           };
 
     final trailingLabel = tunnel.requiresDisconnect ? l.orbDisconnect : tunnel.canCancel
@@ -204,12 +220,21 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
             ? '${tunnel.activePort}'
             : null);
 
-    final heroSubtitle = _phaseSubtitle(l, tunnel, settings.proxyPortMode);
+    final heroSubtitle = _phaseSubtitle(
+      l,
+      tunnel,
+      settings.proxyPortMode,
+      metadata.protocolName,
+      metadata.supportsPortSelection,
+      ref.read(vpnProviderProvider).defaultPort,
+    );
     final activePortLabel = tunnel.activePort != null
         ? '${tunnel.activePort}'
-        : (settings.proxyPortMode == ProxyPortMode.auto
-            ? '${l.proxyPortAuto} · 443/9443'
-            : '${settings.proxyPortMode.primaryPort}');
+        : (!metadata.supportsPortSelection
+            ? '${ref.read(vpnProviderProvider).defaultPort}'
+            : (settings.proxyPortMode == ProxyPortMode.auto
+                ? '${l.proxyPortAuto} · 443/9443'
+                : '${settings.proxyPortMode.primaryPort}'));
 
     return Column(
       children: [
@@ -235,8 +260,15 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                 _ServerPill(
                   node: node,
                   probe: probe,
+                  protocolName: metadata.protocolName,
+                  isFirefox: metadata.id == VpnProviderId.firefoxIpProtection,
                   onTap: widget.onOpenServers,
                 ),
+                if (state == TunnelState.connected || state == TunnelState.switching || state == TunnelState.reconnecting) ...[
+                  const SizedBox(height: 8),
+                  const TrafficChart(),
+                  if (state == TunnelState.connected) const _FastestSwitch(),
+                ],
                 if (session == null) ...[
                   const SizedBox(height: 8),
                   AppCard(
@@ -254,7 +286,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                               ),
                               const SizedBox(height: 1),
                               Text(
-                                l.signInToConnectHint,
+                                'Open Accounts to sign in to a service.',
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(fontSize: 10.5, color: c.textSecondary),
@@ -371,7 +403,9 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                         label: l.activePortLabel,
                         value: tunnel.activePort != null
                             ? '${tunnel.activePort} · HTTPS CONNECT'
-                            : '${settings.proxyPortMode.primaryPort} · HTTPS CONNECT',
+                            : (!metadata.supportsPortSelection
+                                ? '${ref.read(vpnProviderProvider).defaultPort} · HTTPS CONNECT'
+                                : '${settings.proxyPortMode.primaryPort} · HTTPS CONNECT'),
                         ltr: true,
                       ),
                       if (tunnel.tunAddress != null && tunnel.tunAddress!.isNotEmpty) ...[
@@ -414,7 +448,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
           child: NexRibbonConnectButton(
             state: state,
             isCancelling: tunnel.isCancelling,
-            canCancel: tunnel.canCancel,
+            canCancel: tunnel.canCancel && !tunnel.requiresDisconnect,
             title: buttonTitle,
             subtitle: buttonSubtitle,
             trailingLabel: trailingLabel,
@@ -737,11 +771,15 @@ class _ServerPill extends StatelessWidget {
   const _ServerPill({
     required this.node,
     required this.probe,
+    required this.protocolName,
+    required this.isFirefox,
     required this.onTap,
   });
 
   final ServerNode? node;
   final ProbeResult? probe;
+  final String protocolName;
+  final bool isFirefox;
   final VoidCallback onTap;
 
   @override
@@ -778,8 +816,8 @@ class _ServerPill extends StatelessWidget {
                   const SizedBox(height: 1),
                   Text(
                     node == null
-                        ? l.bestLocationSubtitle
-                        : '${node.countryName} · ${l.protocolName}',
+                        ? (isFirefox ? l.bestLocationSubtitleFirefox : l.bestLocationSubtitle)
+                        : '${node.countryName} · $protocolName',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11, color: c.textMuted),
@@ -852,6 +890,52 @@ class _DetailRow extends StatelessWidget {
           child: ltr ? Directionality(textDirection: TextDirection.ltr, child: text) : text,
         ),
       ],
+    );
+  }
+}
+
+class _FastestSwitch extends ConsumerStatefulWidget {
+  const _FastestSwitch();
+  @override
+  ConsumerState<_FastestSwitch> createState() => _FastestSwitchState();
+}
+
+class _FastestSwitchState extends ConsumerState<_FastestSwitch> {
+  bool checking = false;
+  Timer? expiry;
+  @override
+  void initState() {
+    super.initState();
+    expiry = Timer.periodic(const Duration(seconds: 15), (_) => ref.invalidate(fasterAlternativeProvider));
+  }
+
+  @override
+  void dispose() {
+    expiry?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final live = ref.watch(tunnelProvider);
+    final best = ref.watch(fasterAlternativeProvider((live.activeHost, live.rttMs)));
+    if (best == null || live.rttMs == null || best.ms >= live.rttMs! ||
+        best.entry.node.hostname == live.activeHost) { return const SizedBox.shrink(); }
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: FilledButton.tonalIcon(
+        icon: const Icon(Icons.bolt_rounded, size: 18),
+        label: Text(checking ? 'Checking…' : 'Fastest Switch · ${best.entry.node.city} · ${best.ms} ms',
+            maxLines: 1, overflow: TextOverflow.ellipsis),
+        onPressed: checking ? null : () async {
+          setState(() => checking = true);
+          try {
+            await ref.read(tunnelProvider.notifier).fastestSwitch();
+          } finally {
+            if (mounted) setState(() => checking = false);
+          }
+        },
+      ),
     );
   }
 }

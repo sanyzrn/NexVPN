@@ -3,11 +3,13 @@
 package tunaddr
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 )
 
 // DefaultPreferred is the fallback TUN address when a config omits one.
@@ -27,7 +29,7 @@ func CollectHostPrefixes() ([]netip.Prefix, error) {
 	seen := make(map[netip.Prefix]struct{})
 	var out []netip.Prefix
 	add := func(p netip.Prefix) {
-		if !p.IsValid() || !p.Addr().Is4() {
+		if !p.IsValid() {
 			return
 		}
 		p = p.Masked()
@@ -54,6 +56,9 @@ func CollectHostPrefixes() ([]netip.Prefix, error) {
 				case *net.IPNet:
 					ip4 := v.IP.To4()
 					if ip4 == nil {
+						if p6, err := netip.ParsePrefix(v.String()); err == nil && p6.Addr().Is6() {
+							add(p6)
+						}
 						continue
 					}
 					ones, bits := v.Mask.Size()
@@ -88,6 +93,9 @@ func CollectHostPrefixes() ([]netip.Prefix, error) {
 		add(rp)
 	}
 
+	if runtime.GOOS == "windows" && (ifaceErr != nil || routeErr != nil) {
+		return nil, fmt.Errorf("incomplete network inventory: interfaces=%v routes=%v", ifaceErr, routeErr)
+	}
 	if ifaceErr != nil && routeErr != nil {
 		return nil, fmt.Errorf("collect interfaces: %w; collect routes: %v", ifaceErr, routeErr)
 	}
@@ -142,7 +150,7 @@ func Select(preferred string, occupied []netip.Prefix, excluded []netip.Prefix) 
 
 	if preferred != "" {
 		pref, err := netip.ParsePrefix(preferred)
-		if err == nil && pref.Addr().Is4() && pref.Bits() >= 24 && pref.Bits() <= 30 {
+		if err == nil && pref.Addr().Is4() && pref.Addr().IsPrivate() && pref.Bits() == 30 && pref.Addr() == pref.Masked().Addr().Next() {
 			if !overlapsAny(pref, occupied, excluded) {
 				sel.Selected = pref.String()
 				sel.Replaced = false
@@ -151,70 +159,72 @@ func Select(preferred string, occupied []netip.Prefix, excluded []netip.Prefix) 
 		}
 	}
 
-	// Search deterministic RFC 1918 /30 pools first, avoiding 198.18.0.0/15
-	// which fake-IP VPNs commonly claim.
-	searchThird := func(first, second byte, startThird, endThird int) (netip.Prefix, bool) {
-		for third := startThird; third <= endThird; third++ {
-			// Step through /30 blocks inside the /24, starting at .1/30.
-			for host := 1; host < 252; host += 4 {
-				// Skip .141/.142? No, keep deterministic coverage.
-				cand := netip.PrefixFrom(netip.AddrFrom4([4]byte{first, second, byte(third), byte(host)}), 30)
-				if !overlapsAny(cand, occupied, excluded) {
-					return cand, true
-				}
+	// Split only partially occupied blocks. A covering corporate route
+	// prunes its entire subtree, even with no free private space.
+	blocked := make([]netip.Prefix, 0, len(occupied)+len(excluded))
+	for _, p := range occupied {
+		if isRelevantConflict(p) {
+			blocked = append(blocked, p.Masked())
+		}
+	}
+	blocked = append(blocked, excluded...)
+	var search func(netip.Prefix) (netip.Addr, bool)
+	search = func(block netip.Prefix) (netip.Addr, bool) {
+		partial := false
+		for _, p := range blocked {
+			if !p.Overlaps(block) {
+				continue
 			}
-		}
-		return netip.Prefix{}, false
-	}
-
-	// 1. Preferred 172.26.142.1/30..172.31.x, then 172.20..172.25, then 172.16..172.19
-	//    (naturally skipping WSL 172.19.0.0/20 and any existing VPN adapters).
-	secondOrder := []byte{26, 27, 28, 29, 30, 31, 25, 24, 23, 22, 21, 20, 18, 17, 16, 19}
-	for _, second := range secondOrder {
-		start := 142
-		if second != 26 {
-			start = 10
-		}
-		if cand, ok := searchThird(172, second, start, 250); ok {
-			sel.Selected = cand.String()
-			sel.Replaced = cand.String() != preferred
-			return sel, nil
-		}
-		if start > 1 {
-			if cand, ok := searchThird(172, second, 1, start-1); ok {
-				sel.Selected = cand.String()
-				sel.Replaced = cand.String() != preferred
-				return sel, nil
+			if p.Bits() <= block.Bits() || block.Bits() == 30 {
+				return netip.Addr{}, false
 			}
+			partial = true
 		}
+		if !partial {
+			return block.Addr().Next(), true
+		}
+		n := block.Bits()
+		if host, ok := search(netip.PrefixFrom(block.Addr(), n+1)); ok {
+			return host, true
+		}
+		raw := block.Addr().As4()
+		raw[n/8] |= 1 << (7 - n%8)
+		return search(netip.PrefixFrom(netip.AddrFrom4(raw), n+1))
 	}
-
-	// 2. High 10.250-254.x.1/30 RFC 1918 fallback.
-	for second := byte(250); second <= 254; second++ {
-		if cand, ok := searchThird(10, second, 1, 250); ok {
-			sel.Selected = cand.String()
-			sel.Replaced = cand.String() != preferred
+	for _, pool := range []string{"172.26.142.0/24", "172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16", "100.64.0.0/10"} {
+		if host, ok := search(netip.MustParsePrefix(pool)); ok {
+			sel.Selected = netip.PrefixFrom(host, 30).String()
+			sel.Replaced = sel.Selected != preferred
 			return sel, nil
 		}
-	}
-
-	// 3. CGNAT 100.120-127.x.1/30 fallback (checked against Tailscale/ISP).
-	for second := byte(120); second <= 127; second++ {
-		if cand, ok := searchThird(100, second, 1, 250); ok {
-			sel.Selected = cand.String()
-			sel.Replaced = cand.String() != preferred
-			return sel, nil
-		}
-	}
-
-	// 4. High 192.168.240-254.1/30 fallback.
-	if cand, ok := searchThird(192, 168, 240, 254); ok {
-		sel.Selected = cand.String()
-		sel.Replaced = cand.String() != preferred
-		return sel, nil
 	}
 
 	return Selection{}, errors.New("no collision-free IPv4 /30 TUN subnet available")
+}
+
+// Avoid the fixed ULA used by many sing-box clients. Each Windows start
+// (including a retry after an address collision) gets a new local /48.
+func freshULA(occupied []netip.Prefix) (string, error) {
+	for attempt := 0; attempt < 16; attempt++ {
+		var raw [16]byte
+		raw[0], raw[15] = 0xfd, 1
+		if _, err := rand.Read(raw[1:6]); err != nil {
+			return "", err
+		}
+		host := netip.AddrFrom16(raw)
+		network := netip.PrefixFrom(host, 48)
+		free := true
+		for _, prefix := range occupied {
+			if prefix.Bits() > 1 && network.Overlaps(prefix) {
+				free = false
+				break
+			}
+		}
+		if free {
+			return netip.PrefixFrom(host, 126).String(), nil
+		}
+	}
+	return "", errors.New("no collision-free IPv6 TUN subnet available")
 }
 
 // RewriteTunConfig replaces the first IPv4 address of any "tun" inbound with a
@@ -263,6 +273,14 @@ func RewriteTunConfig(configJSON string, occupied []netip.Prefix, excluded []net
 		sel, err := Select(preferred, occupied, excluded)
 		if err != nil {
 			return "", nil, err
+		}
+		if runtime.GOOS == "windows" && len(keepOther) != 0 {
+			v6, err := freshULA(occupied)
+			if err != nil {
+				return "", nil, err
+			}
+			keepOther = []string{v6}
+			sel.Replaced = true
 		}
 		chosen = &sel
 		updated := make([]string, 0, 1+len(keepOther))

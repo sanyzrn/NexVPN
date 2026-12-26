@@ -20,6 +20,7 @@ type HostLatencyRequest struct {
 	Port         int      `json:"port,omitempty"`
 	Username     string   `json:"username"`
 	Password     string   `json:"password"`
+	BearerToken  string   `json:"bearer_token,omitempty"`
 	Target       string   `json:"target,omitempty"`
 	TimeoutMs    int      `json:"timeout_ms,omitempty"`
 	Concurrency  int      `json:"concurrency,omitempty"`
@@ -50,6 +51,21 @@ type HostLatencyResult struct {
 	Error       string `json:"error,omitempty"`
 }
 
+// isValidBearerToken rejects empty, oversized, or control/whitespace-bearing
+// tokens before they are written into a raw CONNECT request, preventing header
+// injection in the zero-TUN probe path.
+func isValidBearerToken(token string) bool {
+	if token == "" || len(token) > 8192 {
+		return false
+	}
+	for _, r := range token {
+		if r <= 0x20 || r >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // ProbeHostLatency connects directly to a Windscribe HTTPS CONNECT proxy with
 // strict TLS validation, measures tunnel establishment separately from warm
 // HTTP HEAD round-trip latency, and caches the real resolved IPv4 in memory.
@@ -62,7 +78,7 @@ func ProbeHostLatency(
 	targetHost string,
 	timeout time.Duration,
 ) HostLatencyResult {
-	return probeHostLatencyWithBypass(parent, host, port, username, password, targetHost, timeout, 0)
+	return probeHostLatencyWithBypass(parent, host, port, username, password, "", targetHost, timeout, 0)
 }
 
 func probeHostLatencyWithBypass(
@@ -71,6 +87,7 @@ func probeHostLatencyWithBypass(
 	port int,
 	username string,
 	password string,
+	bearerToken string,
 	targetHost string,
 	timeout time.Duration,
 	bypassIfaceIdx int,
@@ -85,6 +102,13 @@ func probeHostLatencyWithBypass(
 		port = 443
 	}
 	res.Port = port
+	bearerToken = strings.TrimSpace(bearerToken)
+	if bearerToken != "" && !isValidBearerToken(bearerToken) {
+		res.Phase = "proxy_auth"
+		res.Status = ProbeConnectFailed
+		res.Error = "invalid bearer token"
+		return res
+	}
 	if timeout <= 0 {
 		timeout = 3500 * time.Millisecond
 	}
@@ -171,7 +195,7 @@ func probeHostLatencyWithBypass(
 	}
 	res.ProxyTLSMs = int64Ptr(time.Since(tlsStart).Milliseconds())
 
-	// HTTP CONNECT + Basic proxy authentication.
+	// HTTP CONNECT + proxy authentication (Bearer token or Basic credentials).
 	authStart := time.Now()
 	var reqBuf strings.Builder
 	reqBuf.WriteString("CONNECT ")
@@ -179,7 +203,12 @@ func probeHostLatencyWithBypass(
 	reqBuf.WriteString(" HTTP/1.1\r\nHost: ")
 	reqBuf.WriteString(targetAddr)
 	reqBuf.WriteString("\r\nProxy-Connection: Keep-Alive\r\n")
-	if username != "" {
+	switch {
+	case bearerToken != "":
+		reqBuf.WriteString("Proxy-Authorization: Bearer ")
+		reqBuf.WriteString(bearerToken)
+		reqBuf.WriteString("\r\n")
+	case username != "":
 		token := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
 		reqBuf.WriteString("Proxy-Authorization: Basic ")
 		reqBuf.WriteString(token)
@@ -314,7 +343,7 @@ func ProbeHostsBatch(
 				if ctx.Err() != nil {
 					return
 				}
-				r := probeHostLatencyWithBypass(ctx, host, port, req.Username, req.Password, target, timeout, bypassIfaceIdx)
+				r := probeHostLatencyWithBypass(ctx, host, port, req.Username, req.Password, req.BearerToken, target, timeout, bypassIfaceIdx)
 				if ctx.Err() != nil && !r.OK {
 					return
 				}

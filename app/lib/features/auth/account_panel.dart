@@ -2,9 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/domain/provider_metadata.dart';
 import '../../l10n/error_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../state/auth_controller.dart';
+import '../../state/providers.dart';
+import '../../state/settings_controller.dart';
+import '../../state/tunnel_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
 import 'captcha_panel.dart';
@@ -34,9 +38,25 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
     super.dispose();
   }
 
+  VpnProviderId? _viewing;
+  bool get _secondary => _viewing != null && _viewing != ref.read(activeProviderIdProvider);
+  NotifierProvider<AuthNotifier, AuthState> get _auth => _secondary ? otherAuthProvider : authProvider;
+
+  void _selectProvider(VpnProviderId provider) {
+    FocusScope.of(context).unfocus();
+    _usernameController.clear();
+    _passwordController.clear();
+    _twoFactorController.clear();
+    setState(() => _viewing = provider);
+    if (ref.read(authProvider).session == null && !ref.read(authProvider).restoring &&
+        !ref.read(tunnelProvider).isBusy && ref.read(tunnelProvider).activeHost == null) {
+      ref.read(settingsProvider.notifier).setProvider(provider);
+    }
+  }
+
   Future<void> _submit() async {
-    final auth = ref.read(authProvider);
-    final notifier = ref.read(authProvider.notifier);
+    final auth = ref.read(_auth);
+    final notifier = ref.read(_auth.notifier);
     if (auth.requiresTwoFactor) {
       await notifier.submitTwoFactor(_twoFactorController.text);
       return;
@@ -52,23 +72,51 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
-    final auth = ref.watch(authProvider);
-    ref.listen<AuthState>(authProvider, (prev, next) {
+    final settings = ref.watch(settingsProvider);
+    final auth = ref.watch(_auth);
+    final metadata = ref.watch(_secondary ? otherVpnProvider : vpnProviderProvider).metadata;
+    final providerSelector = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          l.providerLabel,
+          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.textSecondary),
+        ),
+        const SizedBox(height: 5),
+        Segmented<VpnProviderId>(
+          key: const Key('providerSegmented'),
+          items: [
+            SegItem(VpnProviderId.windscribe, l.providerWindscribe),
+            SegItem(VpnProviderId.firefoxIpProtection, l.providerFirefox),
+          ],
+          selected: _viewing ?? settings.provider,
+          onChanged: (value) {
+            if (auth.busy || auth.requiresTwoFactor || auth.requiresCaptcha) return;
+            _selectProvider(value);
+          },
+        ),
+        const SizedBox(height: 10),
+      ],
+    );
+    ref.listen<AuthState>(_auth, (prev, next) {
       if ((prev?.requiresTwoFactor == true && !next.requiresTwoFactor && !next.requiresCaptcha) ||
           (prev?.session == null && next.session != null)) {
         _twoFactorController.clear();
+        _passwordController.clear();
       }
     });
     final session = auth.session;
 
     if (session != null) {
       return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          providerSelector,
           if (auth.sessionStale && auth.restoreFailed) ...[
             ErrorBanner(
               message: l.sessionOfflineNote,
               actionLabel: l.retrySession,
-              onAction: () => ref.read(authProvider.notifier).retryRestore(),
+              onAction: () => ref.read(_auth.notifier).retryRestore(),
             ),
             const SizedBox(height: 10),
           ],
@@ -162,7 +210,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
               SecondaryButton(
                 label: l.signOut,
                 icon: Icons.logout,
-                onPressed: () => ref.read(authProvider.notifier).signOut(),
+                onPressed: () => ref.read(_auth.notifier).signOut(),
               ),
             ],
           ),
@@ -171,9 +219,11 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
     }
 
     final lockedFields = auth.busy || auth.requiresTwoFactor || auth.requiresCaptcha;
+    final isFirefox = metadata.id == VpnProviderId.firefoxIpProtection;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        providerSelector,
         if (auth.restoring) ...[
           Row(
             children: [
@@ -192,7 +242,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
           const SizedBox(height: 10),
         ],
         Text(
-          l.signInSubtitle,
+          isFirefox ? l.signInSubtitleFirefox : l.signInSubtitle,
           style: TextStyle(fontSize: 11.5, color: c.textSecondary),
         ),
         const SizedBox(height: 10),
@@ -201,13 +251,13 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
             message: localizeAppError(l, auth.error!.code),
             actionLabel: auth.restoreFailed ? l.retrySession : null,
             onAction: auth.restoreFailed
-                ? () => ref.read(authProvider.notifier).retryRestore()
+                ? () => ref.read(_auth.notifier).retryRestore()
                 : null,
           ),
           const SizedBox(height: 10),
         ],
         Text(
-          l.usernameLabel,
+          isFirefox ? l.emailLabel : l.usernameLabel,
           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: c.textSecondary),
         ),
         const SizedBox(height: 4),
@@ -217,8 +267,9 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
           enabled: !lockedFields,
           textInputAction: TextInputAction.next,
           autocorrect: false,
+          keyboardType: isFirefox ? TextInputType.emailAddress : TextInputType.text,
           style: const TextStyle(fontSize: 12.5),
-          decoration: InputDecoration(hintText: l.usernameHint),
+          decoration: InputDecoration(hintText: isFirefox ? l.emailHint : l.usernameHint),
         ),
         const SizedBox(height: 9),
         Text(
@@ -269,7 +320,10 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
             decoration: InputDecoration(hintText: l.twoFactorHint),
           ),
           const SizedBox(height: 4),
-          Text(l.twoFactorHelp, style: TextStyle(fontSize: 10.5, color: c.textMuted)),
+          Text(
+            isFirefox ? l.twoFactorHelpFirefox : l.twoFactorHelp,
+            style: TextStyle(fontSize: 10.5, color: c.textMuted),
+          ),
         ],
         const SizedBox(height: 12),
         if (auth.requiresCaptcha && auth.captcha != null)
@@ -278,9 +332,9 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
             challenge: auth.captcha!,
             busy: auth.busy,
             onVerify: (solution, trail) {
-              ref.read(authProvider.notifier).submitCaptcha(solution, trail);
+              ref.read(_auth.notifier).submitCaptcha(solution, trail);
             },
-            onCancel: () => ref.read(authProvider.notifier).cancelChallenge(),
+            onCancel: () => ref.read(_auth.notifier).cancelChallenge(),
           )
         else ...[
           PrimaryButton(
@@ -296,7 +350,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
               child: TextButton(
                 onPressed: auth.busy
                     ? null
-                    : () => ref.read(authProvider.notifier).cancelChallenge(),
+                    : () => ref.read(_auth.notifier).cancelChallenge(),
                 child: Text(
                   l.cancel,
                   style: TextStyle(fontSize: 11.5, color: c.textSecondary),
@@ -306,7 +360,10 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
           ],
         ],
         const SizedBox(height: 8),
-        Text(l.unofficialNote, style: TextStyle(fontSize: 10.5, color: c.textMuted)),
+        Text(
+          isFirefox ? l.firefoxUnofficialNote : l.unofficialNote,
+          style: TextStyle(fontSize: 10.5, color: c.textMuted),
+        ),
       ],
     );
   }

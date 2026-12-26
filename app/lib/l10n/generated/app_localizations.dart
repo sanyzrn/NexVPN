@@ -110,6 +110,66 @@ abstract class AppLocalizations {
   /// **'HTTPS Proxy'**
   String get protocolName;
 
+  /// No description provided for @providerLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'VPN provider'**
+  String get providerLabel;
+
+  /// No description provided for @providerWindscribe.
+  ///
+  /// In en, this message translates to:
+  /// **'Windscribe'**
+  String get providerWindscribe;
+
+  /// No description provided for @providerFirefox.
+  ///
+  /// In en, this message translates to:
+  /// **'Firefox IP Protection'**
+  String get providerFirefox;
+
+  /// No description provided for @signInSubtitleFirefox.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with your Mozilla account.'**
+  String get signInSubtitleFirefox;
+
+  /// No description provided for @emailLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Email'**
+  String get emailLabel;
+
+  /// No description provided for @emailHint.
+  ///
+  /// In en, this message translates to:
+  /// **'you@example.com'**
+  String get emailHint;
+
+  /// No description provided for @twoFactorHelpFirefox.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the code from your email or authenticator app.'**
+  String get twoFactorHelpFirefox;
+
+  /// No description provided for @firefoxUnofficialNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Unofficial client. Not affiliated with Mozilla or Firefox.'**
+  String get firefoxUnofficialNote;
+
+  /// No description provided for @firefoxPortHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Firefox IP Protection selects the HTTPS proxy port from the server list.'**
+  String get firefoxPortHint;
+
+  /// No description provided for @errorQuotaExceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Data quota exceeded for this account.'**
+  String get errorQuotaExceeded;
+
   /// No description provided for @signInTitle.
   ///
   /// In en, this message translates to:
@@ -685,6 +745,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Let Windscribe pick the closest server.'**
   String get bestLocationSubtitle;
+
+  /// No description provided for @bestLocationSubtitleFirefox.
+  ///
+  /// In en, this message translates to:
+  /// **'Let Firefox IP Protection pick the closest server.'**
+  String get bestLocationSubtitleFirefox;
 
   /// No description provided for @serverFreeTag.
   ///

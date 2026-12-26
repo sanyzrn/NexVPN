@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,7 +31,41 @@ type proxySlot struct {
 	logger log.ContextLogger
 	mu     sync.RWMutex
 	live   *pool
+	meter  trafficMeter
 }
+// Only count bytes transferred on the live proxy slot. Preflight probes,
+// rejected candidates and unrelated interfaces never attach to this meter.
+type trafficMeter struct {
+	down atomic.Int64
+	up   atomic.Int64
+}
+
+var activeMeter atomic.Pointer[trafficMeter]
+
+func Traffic() (int64, int64) {
+	if m := activeMeter.Load(); m != nil {
+		return m.down.Load(), m.up.Load()
+	}
+	return 0, 0
+}
+
+type meteredConn struct {
+	net.Conn
+	meter *trafficMeter
+}
+
+func (c *meteredConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.meter.down.Add(int64(n))
+	return n, err
+}
+
+func (c *meteredConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.meter.up.Add(int64(n))
+	return n, err
+}
+
 type pool struct {
 	adapter.Outbound
 	scope   *adapter.Scope
@@ -88,8 +123,20 @@ func (s *proxySlot) prepare(members []option.Outbound) (*pool, error) {
 			continue
 		}
 		h := ob.Options.(*option.HTTPOutboundOptions)
-		if h.TLS == nil || !h.TLS.Enabled || h.TLS.Insecure || h.TLS.ServerName == "" || (h.ServerPort != 443 && h.ServerPort != 9443) || h.Detour != "" {
+		if h.TLS == nil || !h.TLS.Enabled || h.TLS.Insecure || h.TLS.ServerName == "" || !isAllowedHTTPProxyPort(int(h.ServerPort)) || h.Detour != "" {
 			return nil, errors.New("invalid HTTPS proxy")
+		}
+		hasBearer := false
+		if headers := h.Headers.Build(); headers != nil {
+			for key, values := range headers {
+				if !strings.EqualFold(key, "Proxy-Authorization") || len(values) != 1 || !isAllowedBearerHeaderValue(values[0]) || h.Username != "" || h.Password != "" {
+					return nil, errors.New("invalid HTTPS proxy headers")
+				}
+				hasBearer = true
+			}
+		}
+		if int(h.ServerPort) == 2499 && !hasBearer {
+			return nil, errors.New("port 2499 requires bearer authentication")
 		}
 		// Never allow a failed bootstrap to fall through to an unfiltered local lookup.
 		if !isResolvedProxy(h) {
@@ -145,7 +192,11 @@ func (s *proxySlot) DialContext(ctx context.Context, network string, destination
 	if p == nil {
 		return nil, net.ErrClosed
 	}
-	return p.DialContext(ctx, network, destination)
+	conn, err := p.DialContext(ctx, network, destination)
+	if err != nil {
+		return nil, err
+	}
+	return &meteredConn{Conn: conn, meter: &s.meter}, nil
 }
 func (s *proxySlot) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
 	return nil, net.ErrClosed

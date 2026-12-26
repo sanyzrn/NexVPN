@@ -29,6 +29,40 @@ import java.util.concurrent.atomic.AtomicLong
  * loop back into the TUN interface.
  */
 class ProxyVpnService : VpnService(), PlatformBridge {
+    private val samples = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var lastStatus = ""
+    @Volatile private var lastLocation = ""
+
+    private fun startSampling(generation: Long) {
+        var down = Mobile.downloadBytes()
+        var up = Mobile.uploadBytes()
+        var time = android.os.SystemClock.elapsedRealtime()
+        samples.postDelayed(object : Runnable {
+            override fun run() {
+                if (stopping || startGen.get() != generation || !TunnelBridge.isRunning()) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                val elapsed = (now - time).coerceAtLeast(1)
+                val rx = Mobile.downloadBytes()
+                val tx = Mobile.uploadBytes()
+                TunnelBridge.traffic(rx, tx)
+                if (lastStatus == "Connected") {
+                    fun rate(delta: Long) = android.text.format.Formatter.formatShortFileSize(
+                        this@ProxyVpnService, delta.coerceAtLeast(0) * 1000 / elapsed
+                    ) + "/s"
+                    val line = "↓ ${rate(rx - down)}   ↑ ${rate(tx - up)}   $lastLocation"
+                    try {
+                        getSystemService(NotificationManager::class.java)
+                            .notify(NOTIFICATION_ID, buildNotification(lastStatus, line))
+                    } catch (_: SecurityException) { }
+                }
+                time = now
+                down = rx
+                up = tx
+                samples.postDelayed(this, 1000)
+            }
+        }, 1000)
+    }
+
     private val worker = Executors.newSingleThreadExecutor()
     private val stopWorker = Executors.newSingleThreadExecutor()
     private val startGen = AtomicLong(0)
@@ -73,7 +107,10 @@ class ProxyVpnService : VpnService(), PlatformBridge {
         stopping = false
         val myGen = startGen.incrementAndGet()
         startForeground(NOTIFICATION_ID, buildNotification("Connecting", ""))
+        lastStatus = "Connecting"
         TunnelBridge.notification = { status, location ->
+            lastStatus = status
+            lastLocation = location
             if (!stopping) {
                 try {
                     getSystemService(NotificationManager::class.java)
@@ -93,6 +130,7 @@ class ProxyVpnService : VpnService(), PlatformBridge {
                     return@execute
                 }
                 TunnelBridge.onStarted()
+                startSampling(myGen)
             } catch (t: Throwable) {
                 if (!stopping && startGen.get() == myGen) {
                     TunnelBridge.onFailed(t.message ?: "core start failed")
@@ -128,6 +166,7 @@ class ProxyVpnService : VpnService(), PlatformBridge {
 
     @Synchronized
     private fun shutdown(reason: String) {
+        samples.removeCallbacksAndMessages(null)
         TunnelBridge.notification = null
         try {
             Mobile.stopTunnel()

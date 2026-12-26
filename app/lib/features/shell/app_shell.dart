@@ -13,6 +13,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/gooey_nav_bar.dart';
 import '../../widgets/ui.dart';
 import '../../widgets/window_chrome.dart';
+import '../auth/account_panel.dart';
 import '../home/connect_view.dart';
 import '../servers/servers_view.dart';
 import '../settings/settings_view.dart';
@@ -26,7 +27,7 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver {
   int _tab = 0;
-  int _expandAccountTick = 0;
+
 
   @override
   void initState() {
@@ -46,13 +47,15 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       ref.read(tunnelProvider.notifier).controller.onResume();
       unawaited(ref.read(authProvider.notifier).refreshIfStale());
       unawaited(ref.read(serversStateProvider.notifier).refreshIfStale());
+      unawaited(ref.read(otherAuthProvider.notifier).refreshIfStale());
+      unawaited(ref.read(otherServersProvider.notifier).refreshIfStale());
     }
   }
 
   void _openAccount() {
     setState(() {
       _tab = 2;
-      _expandAccountTick++;
+
     });
   }
 
@@ -152,7 +155,11 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
                             onConnected: () => setState(() => _tab = 0),
                             onOpenAccount: _openAccount,
                           ),
-                          SettingsView(expandAccountSignal: _expandAccountTick),
+                          ListView(
+                            padding: const EdgeInsets.all(14),
+                            children: const [AppCard(child: AccountPanel())],
+                          ),
+                          const SettingsView(),
                         ],
                       ),
                     ),
@@ -174,6 +181,11 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
                           icon: Icons.public_outlined,
                           activeIcon: Icons.public,
                           label: l.navServers,
+                        ),
+                        const GooeyNavItem(
+                          icon: Icons.person_outline,
+                          activeIcon: Icons.person,
+                          label: 'Accounts',
                         ),
                         GooeyNavItem(
                           icon: Icons.settings_outlined,

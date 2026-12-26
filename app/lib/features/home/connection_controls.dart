@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/config/singbox_config_builder.dart';
 import '../../l10n/generated/app_localizations.dart';
+import '../../state/providers.dart';
 import '../../state/settings_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
@@ -19,31 +20,44 @@ class ConnectionControls extends ConsumerWidget {
     final l = AppLocalizations.of(context);
     final c = context.colors;
     final settings = ref.watch(settingsProvider);
+    final metadata = ref.watch(vpnProviderProvider).metadata;
     final notifier = ref.read(settingsProvider.notifier);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          l.proxyPortLabel,
-          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.textSecondary),
-        ),
-        const SizedBox(height: 5),
-        Segmented<ProxyPortMode>(
-          key: Key(compact ? 'homePortSegmented' : 'settingsPortSegmented'),
-          items: [
-            SegItem(ProxyPortMode.auto, l.proxyPortAuto),
-            const SegItem(ProxyPortMode.port443, '443'),
-            const SegItem(ProxyPortMode.port9443, '9443'),
-          ],
-          selected: settings.proxyPortMode,
-          onChanged: notifier.setProxyPortMode,
-        ),
-        const SizedBox(height: 4),
-        Text(
-          l.proxyPortHint,
-          style: TextStyle(fontSize: 10, color: c.textMuted),
-        ),
+        if (metadata.supportsPortSelection) ...[
+          Text(
+            l.proxyPortLabel,
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.textSecondary),
+          ),
+          const SizedBox(height: 5),
+          Segmented<ProxyPortMode>(
+            key: Key(compact ? 'homePortSegmented' : 'settingsPortSegmented'),
+            items: [
+              SegItem(ProxyPortMode.auto, l.proxyPortAuto),
+              const SegItem(ProxyPortMode.port443, '443'),
+              const SegItem(ProxyPortMode.port9443, '9443'),
+            ],
+            selected: settings.proxyPortMode,
+            onChanged: notifier.setProxyPortMode,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            l.proxyPortHint,
+            style: TextStyle(fontSize: 10, color: c.textMuted),
+          ),
+        ] else ...[
+          Text(
+            l.proxyPortLabel,
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.textSecondary),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            l.firefoxPortHint,
+            style: TextStyle(fontSize: 10.5, color: c.textMuted),
+          ),
+        ],
         SizedBox(height: compact ? 10 : 12),
         Divider(color: c.border, height: 1),
         SizedBox(height: compact ? 8 : 10),

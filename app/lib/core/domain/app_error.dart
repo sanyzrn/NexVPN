@@ -4,6 +4,7 @@ enum AppErrorCode {
   timeout,
   invalidCredentials,
   rateLimited,
+  quotaExceeded,
   sessionInvalid,
   sessionExpired,
   notAvailable,

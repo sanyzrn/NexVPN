@@ -145,13 +145,13 @@ class _WindowsTrayHostState extends ConsumerState<WindowsTrayHost>
       return;
     }
     if (snap.isBusy) return;
-    if (ref.read(authProvider).session == null) {
+    if (ref.read(authProvider).session == null && ref.read(otherAuthProvider).session == null) {
       await _showWindow();
       widget.onOpenAccount();
       return;
     }
     final node = snap.node;
-    if (node != null) {
+    if (node != null && ref.read(authProvider).session?.isActive == true) {
       final servers = ref.read(serversStateProvider).nodes;
       final siblings = servers.where((s) => s.dcId == node.dcId).toList(growable: false);
       await notifier.connect(node, siblings: siblings);

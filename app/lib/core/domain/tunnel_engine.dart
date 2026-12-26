@@ -103,6 +103,8 @@ class ProbeResult {
 class EngineEvent {
   const EngineEvent({
     required this.kind,
+    this.down = 0,
+    this.up = 0,
     this.state,
     this.tunAddress,
     this.replaced = false,
@@ -112,6 +114,8 @@ class EngineEvent {
 
   /// One of: status, error, probe, log.
   final String kind;
+  final int down;
+  final int up;
   final String? state;
   final String? tunAddress;
   final bool replaced;

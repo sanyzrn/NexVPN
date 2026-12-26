@@ -1,4 +1,3 @@
-import '../core/domain/tunnel_engine.dart';
 import '../core/domain/server_node.dart';
 import 'latency_service.dart';
 
@@ -33,6 +32,7 @@ List<List<ServerNode>> buildAutopilotShortlist({
   Map<int, DateTime> dcCooldowns = const <int, DateTime>{},
   DateTime? now,
   int? expectedPort,
+  List<int> Function(ServerNode node)? portsForNode,
   int maxCandidates = 6,
 }) {
   final current = now ?? DateTime.now();
@@ -67,7 +67,8 @@ List<List<ServerNode>> buildAutopilotShortlist({
     final nodes = pool[dcId];
     if (nodes != null && nodes.isNotEmpty) {
       pickedIds.add(dcId);
-      shortlist.add(orderSiblingsByLatency(nodes, latencyByHost, expectedPort: expectedPort, now: current));
+      shortlist.add(orderSiblingsByLatency(nodes, latencyByHost,
+          expectedPort: expectedPort, now: current, portsForNode: portsForNode));
     }
   }
 
@@ -79,7 +80,8 @@ List<List<ServerNode>> buildAutopilotShortlist({
       final l = latencyByHost[node.hostname];
       if (l != null &&
           l.state == HostLatencyState.reachable &&
-          l.isFresh(now: current, expectedPort: expectedPort) &&
+          hostLatencyFreshForNode(l, node,
+              portsForNode: portsForNode, expectedPort: expectedPort, now: current) &&
           (l.rttMs ?? 0) > 0) {
         if (best == null || l.rttMs! < best) best = l.rttMs!;
       }
@@ -126,18 +128,22 @@ List<List<ServerNode>> buildAutopilotShortlist({
 List<AutopilotCandidate> rankAutopilotCandidates({
   required List<List<ServerNode>> shortlist,
   required Map<String, HostLatencyEntry> latencyByHost,
+  List<int> Function(ServerNode node)? portsForNode,
 }) {
   final reachable = <AutopilotCandidate>[];
   final unknown = <AutopilotCandidate>[];
   for (final group in shortlist) {
     if (group.isEmpty) continue;
-    final ordered = orderSiblingsByLatency(group, latencyByHost);
+    final ordered = orderSiblingsByLatency(group, latencyByHost, portsForNode: portsForNode);
     if (ordered.isEmpty) continue;
     final top = ordered.first;
     final entry = latencyByHost[top.hostname];
-    if (entry != null && entry.isFresh() && entry.state == HostLatencyState.reachable && (entry.rttMs ?? 0) > 0) {
+    final freshForTop = hostLatencyFreshForNode(entry, top,
+        portsForNode: portsForNode, rejectTimeout: true);
+    if (freshForTop && entry!.state == HostLatencyState.reachable && (entry.rttMs ?? 0) > 0) {
       reachable.add(AutopilotCandidate(primary: top, siblings: ordered, latencyMs: entry.rttMs));
-    } else if (entry == null || !entry.isFresh() || entry.status == ProbeStatus.timeout || entry.state == HostLatencyState.untested || entry.state == HostLatencyState.measuring) {
+    } else if (entry == null || !freshForTop || entry.state == HostLatencyState.untested ||
+        entry.state == HostLatencyState.measuring || entry.state == HostLatencyState.reachable) {
       unknown.add(AutopilotCandidate(primary: top, siblings: ordered));
     }
   }

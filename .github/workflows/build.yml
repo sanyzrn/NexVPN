@@ -3,6 +3,7 @@ name: build
 on:
   push:
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -26,6 +27,23 @@ jobs:
         run: |
           go vet ./...
           go test -race -count=1 ./...
+  flutter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.9"
+          channel: stable
+          cache: true
+      - name: Analyze and test before packaging finishes
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter gen-l10n
+          flutter analyze
+          flutter test --reporter expanded
+
   windows:
     runs-on: windows-latest
     steps:
@@ -78,3 +96,17 @@ jobs:
         with:
           name: NexVPN-android
           path: app/build/app/outputs/flutter-apk/app-release.apk
+
+  required:
+    name: NexVPN CI
+    if: always()
+    needs: [verify, flutter, windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require verification and both platform builds
+        env:
+          FLUTTER: ${{ needs.flutter.result }}
+          VERIFY: ${{ needs.verify.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          ANDROID: ${{ needs.android.result }}
+        run: test "$VERIFY/$FLUTTER/$WINDOWS/$ANDROID" = success/success/success/success

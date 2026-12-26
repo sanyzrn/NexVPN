@@ -1,5 +1,5 @@
 name: nexvpn
-description: "NexVPN - independent Windscribe HTTPS Proxy client (unofficial)."
+description: "NexVPN - independent VPN client for Windscribe HTTPS Proxy and Firefox IP Protection (unofficial)."
 publish_to: 'none'
 version: 0.2.3+5
 

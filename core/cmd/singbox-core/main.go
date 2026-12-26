@@ -34,6 +34,8 @@ import (
 )
 
 type event struct {
+	Down       int64                     `json:"down,omitempty"`
+	Up         int64                     `json:"up,omitempty"`
 	Event      string                    `json:"event"`
 	State      string                    `json:"state,omitempty"`
 	Code       string                    `json:"code,omitempty"`
@@ -83,7 +85,7 @@ func classifyStartError(err error) string {
 		return "admin_required"
 	case strings.Contains(lower, "wintun"):
 		return "wintun_missing"
-	case isTunCollisionError(err):
+	case isTunCollisionError(err), strings.Contains(lower, "no collision-free"):
 		return "tun_collision"
 	default:
 		return "core_start_failed"
@@ -109,13 +111,16 @@ func startWithCollisionRetry(r *runner.Runner, configJSON string) (*tunaddr.Sele
 	bootstrapped, _ := runner.ResolveProxyHosts(resolveCtx, configJSON, 4*time.Second)
 	resolveCancel()
 
-	occupied, _ := tunaddr.CollectHostPrefixes()
 	var excluded []netip.Prefix
 	var lastErr error
 	var lastSel *tunaddr.Selection
 
 	const maxAttempts = 5
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		occupied, inventoryErr := tunaddr.CollectHostPrefixes()
+		if inventoryErr != nil {
+			return nil, inventoryErr
+		}
 		effective, sel, err := tunaddr.RewriteTunConfig(bootstrapped, occupied, excluded)
 		if err != nil {
 			return nil, err
@@ -363,6 +368,10 @@ func handleCommandWithPolicy(r *runner.Runner, line string, enforceServicePolicy
 		return false
 	}
 	switch fields[0] {
+	case "traffic":
+		down, up := runner.Traffic()
+		emit(event{Event: "traffic", Down: down, Up: up})
+		return false
 	case "probe", "probe_diag":
 		target := runner.DefaultProbeTarget
 		timeout := 8 * time.Second

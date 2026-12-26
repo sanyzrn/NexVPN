@@ -185,8 +185,9 @@ class PlatformHostLatencyProber implements HostLatencyProber {
     final req = jsonEncode(<String, dynamic>{
       'hosts': cleanHosts,
       'port': port,
-      'username': credentials.username,
-      'password': credentials.password,
+      if (credentials.isBearer) 'bearer_token': credentials.bearerToken,
+      'username': credentials.isBearer ? '' : credentials.username,
+      'password': credentials.isBearer ? '' : credentials.password,
       'target': targetHost,
       'timeout_ms': timeoutMs,
       'concurrency': concurrency,
@@ -297,6 +298,34 @@ class PlatformHostLatencyProber implements HostLatencyProber {
   }
 }
 
+/// True when [entry] can be trusted for [node] right now.
+///
+/// When [portsForNode] is given, the entry must come from one of the node's
+/// own candidate ports. This keeps mixed-port server lists (for example a
+/// Firefox location on 443 next to one on 2499) from treating a measurement on
+/// another port as fresh. Without it, the legacy single [expectedPort] rule is
+/// used.
+bool hostLatencyFreshForNode(
+  HostLatencyEntry? entry,
+  ServerNode node, {
+  List<int> Function(ServerNode node)? portsForNode,
+  int? expectedPort,
+  DateTime? now,
+  bool rejectTimeout = false,
+}) {
+  if (entry == null) return false;
+  if (rejectTimeout && entry.status == ProbeStatus.timeout) return false;
+  if (portsForNode != null) {
+    if (!entry.isFresh(now: now)) return false;
+    final allowed = portsForNode(node);
+    if (allowed.isEmpty) return false;
+    // Real probes always carry their port. A portless entry (for example a
+    // test fake) is still accepted, but a known port must belong to the node.
+    return entry.port == null || allowed.contains(entry.port);
+  }
+  return entry.isFresh(now: now, expectedPort: expectedPort);
+}
+
 /// Orders unlocked nodes for a datacenter with the fastest measured reachable
 /// host first, followed by untested healthy hosts (weighted), and unreachable
 /// hosts last.
@@ -305,22 +334,27 @@ List<ServerNode> orderSiblingsByLatency(
   Map<String, HostLatencyEntry> byHost, {
   int? expectedPort,
   DateTime? now,
+  List<int> Function(ServerNode node)? portsForNode,
 }) {
   final at = now ?? DateTime.now();
   final list = dcNodes.where((n) => !n.locked).toList();
   list.sort((a, b) {
     final ea = byHost[a.hostname];
     final eb = byHost[b.hostname];
-    int rank(HostLatencyEntry? e) {
-      if (e == null || !e.isFresh(now: at, expectedPort: expectedPort) || e.status == ProbeStatus.timeout) {
+    int rank(HostLatencyEntry? e, ServerNode n) {
+      if (!hostLatencyFreshForNode(e, n,
+          portsForNode: portsForNode,
+          expectedPort: expectedPort,
+          now: at,
+          rejectTimeout: true)) {
         return 1;
       }
-      if (e.state == HostLatencyState.reachable && (e.rttMs ?? 0) > 0) return 0;
+      if (e!.state == HostLatencyState.reachable && (e.rttMs ?? 0) > 0) return 0;
       return 2;
     }
 
-    final ra = rank(ea);
-    final rb = rank(eb);
+    final ra = rank(ea, a);
+    final rb = rank(eb, b);
     if (ra != rb) return ra.compareTo(rb);
     if (ra == 0) {
       final rttCmp = (ea?.rttMs ?? 999999).compareTo(eb?.rttMs ?? 999999);

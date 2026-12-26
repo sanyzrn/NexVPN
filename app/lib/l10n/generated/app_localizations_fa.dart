@@ -15,6 +15,39 @@ class AppLocalizationsFa extends AppLocalizations {
   String get protocolName => 'پروکسی HTTPS';
 
   @override
+  String get providerLabel => 'ارائه‌دهندهٔ VPN';
+
+  @override
+  String get providerWindscribe => 'Windscribe';
+
+  @override
+  String get providerFirefox => 'Firefox IP Protection';
+
+  @override
+  String get signInSubtitleFirefox => 'با حساب Mozilla خود وارد شوید.';
+
+  @override
+  String get emailLabel => 'ایمیل';
+
+  @override
+  String get emailHint => 'you@example.com';
+
+  @override
+  String get twoFactorHelpFirefox =>
+      'کد را از ایمیل یا برنامهٔ احراز هویت وارد کنید.';
+
+  @override
+  String get firefoxUnofficialNote =>
+      'کلاینت غیررسمی. وابسته به Mozilla یا Firefox نیست.';
+
+  @override
+  String get firefoxPortHint =>
+      'Firefox IP Protection پورت پروکسی HTTPS را از فهرست سرورها انتخاب می‌کند.';
+
+  @override
+  String get errorQuotaExceeded => 'سهمیهٔ دادهٔ این حساب تمام شده است.';
+
+  @override
   String get signInTitle => 'خوش آمدید';
 
   @override
@@ -319,6 +352,10 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get bestLocationSubtitle =>
       'بگذارید Windscribe نزدیک‌ترین سرور را انتخاب کند.';
+
+  @override
+  String get bestLocationSubtitleFirefox =>
+      'بگذارید Firefox IP Protection نزدیک‌ترین سرور را انتخاب کند.';
 
   @override
   String get serverFreeTag => 'رایگان';

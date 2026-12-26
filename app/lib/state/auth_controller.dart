@@ -84,6 +84,10 @@ class AuthState {
 }
 
 class AuthNotifier extends Notifier<AuthState> {
+  AuthNotifier({this.secondary = false});
+  final bool secondary;
+  VpnProvider get _service => ref.read(secondary ? otherVpnProvider : vpnProviderProvider);
+
   // Transient login memory only. Cleared after success, cancel, or sign out.
   String? _pendingUsername;
   String? _pendingPassword;
@@ -108,13 +112,19 @@ class AuthNotifier extends Notifier<AuthState> {
   @override
   AuthState build() {
     _disposed = false;
+    // Rebuild and restore scoped credentials whenever the active provider
+    // changes. The increment makes any in-flight restore from the previous
+    // provider stale.
+    ref.watch(activeProviderIdProvider);
+    _refreshGen = null;
+    _lastAutoRefreshAttempt = null;
     ref.onDispose(() {
       _disposed = true;
       ++_authGen;
       _cancelRetry();
       _clearPending();
     });
-    final gen = _authGen;
+    final gen = ++_authGen;
     Future.microtask(() => _restore(gen));
     return const AuthState(restoring: true);
   }
@@ -157,19 +167,20 @@ class AuthNotifier extends Notifier<AuthState> {
   Future<void> _restore([int? expectedGen]) async {
     final gen = expectedGen ?? _authGen;
     if (_disposed || gen != _authGen) return;
-    final provider = ref.read(vpnProviderProvider);
+    final provider = _service;
+    final providerId = provider.providerId;
     final store = ref.read(credentialStoreProvider);
     final logger = ref.read(loggerProvider);
     AuthSession? cached;
     try {
-      final hash = await store.readSessionAuthHash();
+      final hash = await store.readSessionAuthHash(provider: providerId);
       if (_disposed || gen != _authGen) return;
       if (hash == null) {
         _cancelRetry();
         _set(const AuthState());
         return;
       }
-      final stored = await store.readCachedSession();
+      final stored = await store.readCachedSession(provider: providerId);
       if (_disposed || gen != _authGen) return;
       if (stored != null && stored.sessionAuthHash == hash) {
         cached = stored;
@@ -248,12 +259,17 @@ class AuthNotifier extends Notifier<AuthState> {
     final store = ref.read(credentialStoreProvider);
     final cache = ref.read(serverCacheProvider);
     final logger = ref.read(loggerProvider);
+    final providerId = _service.providerId;
     logger.warn('clearing session due to ${err.code.name}');
     try {
-      await ref.read(tunnelProvider.notifier).reset();
+      if (!secondary) {
+        await ref.read(tunnelProvider.notifier).reset();
+      } else {
+        ref.read(tunnelProvider.notifier).cancelSecondary();
+      }
     } catch (_) {}
     try {
-      await store.clearAll();
+      await store.clearAll(provider: providerId);
     } catch (_) {}
     if (accountKey != null && accountKey.isNotEmpty) {
       try {
@@ -261,7 +277,7 @@ class AuthNotifier extends Notifier<AuthState> {
       } catch (_) {}
     }
     try {
-      ref.read(latencyProvider.notifier).clear();
+      ref.read((secondary ? otherLatencyProvider : latencyProvider).notifier).clear();
     } catch (_) {}
     _clearPending();
     _set(AuthState(error: err));
@@ -302,7 +318,7 @@ class AuthNotifier extends Notifier<AuthState> {
     }
 
     _refreshGen = gen;
-    final provider = ref.read(vpnProviderProvider);
+    final provider = _service;
     final store = ref.read(credentialStoreProvider);
     final logger = ref.read(loggerProvider);
     try {
@@ -363,7 +379,7 @@ class AuthNotifier extends Notifier<AuthState> {
       clearToken: true,
       clearCaptcha: true,
     ));
-    final provider = ref.read(vpnProviderProvider);
+    final provider = _service;
     final logger = ref.read(loggerProvider);
     try {
       LoginResult result;
@@ -408,7 +424,7 @@ class AuthNotifier extends Notifier<AuthState> {
     }
     _pendingTwoFactorCode = cleanCode;
     _set(state.copyWith(busy: true, clearError: true));
-    final provider = ref.read(vpnProviderProvider);
+    final provider = _service;
     final logger = ref.read(loggerProvider);
     final existingToken = state.secureToken;
     try {
@@ -473,7 +489,7 @@ class AuthNotifier extends Notifier<AuthState> {
     final pendingTwoFa = _pendingTwoFactorCode;
     final token = state.secureToken;
     _set(state.copyWith(busy: true, clearError: true));
-    final provider = ref.read(vpnProviderProvider);
+    final provider = _service;
     final logger = ref.read(loggerProvider);
     try {
       LoginResult result;
@@ -592,7 +608,7 @@ class AuthNotifier extends Notifier<AuthState> {
     final gen = _authGen;
     if (state.session?.sessionAuthHash != initial.sessionAuthHash) return;
     _refreshGen = gen;
-    final provider = ref.read(vpnProviderProvider);
+    final provider = _service;
     final store = ref.read(credentialStoreProvider);
     final logger = ref.read(loggerProvider);
     try {
@@ -630,12 +646,17 @@ class AuthNotifier extends Notifier<AuthState> {
     _retryAttempt = 0;
     final session = state.session;
     _set(const AuthState(busy: true));
-    final provider = ref.read(vpnProviderProvider);
+    final provider = _service;
+    final providerId = session?.providerId ?? provider.providerId;
     final store = ref.read(credentialStoreProvider);
     final cache = ref.read(serverCacheProvider);
     final logger = ref.read(loggerProvider);
     try {
-      await ref.read(tunnelProvider.notifier).reset();
+      if (!secondary) {
+        await ref.read(tunnelProvider.notifier).reset();
+      } else {
+        ref.read(tunnelProvider.notifier).cancelSecondary();
+      }
     } catch (_) {
       logger.warn('tunnel reset failed during sign out');
     }
@@ -653,12 +674,12 @@ class AuthNotifier extends Notifier<AuthState> {
       await cache.clearLegacy();
     } catch (_) {}
     try {
-      await store.clearAll();
+      await store.clearAll(provider: providerId);
     } catch (_) {
       logger.warn('secure storage clear failed');
     }
     try {
-      ref.read(latencyProvider.notifier).clear();
+      ref.read((secondary ? otherLatencyProvider : latencyProvider).notifier).clear();
     } catch (_) {}
     _clearPending();
     _set(const AuthState());
@@ -666,3 +687,5 @@ class AuthNotifier extends Notifier<AuthState> {
 }
 
 final authProvider = NotifierProvider<AuthNotifier, AuthState>(AuthNotifier.new);
+
+final otherAuthProvider = NotifierProvider<AuthNotifier, AuthState>(() => AuthNotifier(secondary: true));

@@ -367,9 +367,11 @@ void main() {
         ProbeResult(ok: true, status: ProbeStatus.ok, rttMs: 31, target: 'cp.cloudflare.com:443'),
       ]),
     );
+    await tester.tap(find.byKey(const Key('connectButton')));
+    await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('Connected'), findsNothing);
 
-    await tester.tap(find.byKey(const Key('connectButton')));
+    await tester.longPress(find.byKey(const Key('connectButton')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Connected'), findsWidgets);
@@ -442,9 +444,17 @@ void main() {
     expect(find.text('Germany'), findsNothing);
     expect(find.textContaining('fra ·'), findsOneWidget);
     expect(find.textContaining('otp ·'), findsOneWidget);
-    final afterRo = tester.getTopLeft(find.byKey(const ValueKey('latency-dc-1'))).dy;
-    final afterDe = tester.getTopLeft(find.byKey(const ValueKey('latency-dc-2'))).dy;
+    final afterRo = tester.getTopLeft(find.textContaining('otp ·')).dy;
+    final afterDe = tester.getTopLeft(find.textContaining('fra ·')).dy;
     expect(afterDe, lessThan(afterRo));
+
+    await tester.tap(find.byTooltip('Add favorite').first);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Favorites'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('fra ·'), findsOneWidget);
+    expect(find.textContaining('otp ·'), findsNothing);
+    expect(find.byTooltip('Remove favorite'), findsOneWidget);
   });
 
   testWidgets('redesigned home places info at top, connect button at bottom, and exposes port/auto-switch without overflow', (tester) async {
@@ -509,7 +519,7 @@ void main() {
         ]),
       );
 
-      await tester.tap(find.byKey(const Key('connectButton')));
+      await tester.longPress(find.byKey(const Key('connectButton')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
@@ -582,7 +592,7 @@ void main() {
       );
 
       // Autopilot connects to fastest measured DC (Frankfurt, 95 ms).
-      await tester.tap(find.byKey(const Key('connectButton')));
+      await tester.longPress(find.byKey(const Key('connectButton')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
@@ -646,6 +656,33 @@ void main() {
     });
   }
 
+  testWidgets('provider selector switches the account form to Firefox IP Protection', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          credentialStoreProvider.overrideWithValue(InMemoryCredentialStore()),
+          tunnelEngineProvider.overrideWithValue(FakeTunnelEngine()),
+          latencyProberProvider.overrideWithValue(_FakeLatencyProber()),
+        ],
+        child: const NexVpnApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openAccountInSettings(tester);
+    expect(find.byKey(const Key('providerSegmented')), findsOneWidget);
+    expect(find.text('Sign in with your Windscribe account.'), findsOneWidget);
+
+    await tester.tap(find.text('Firefox IP Protection'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in with your Mozilla account.'), findsOneWidget);
+    expect(find.text('Email'), findsOneWidget);
+    expect(find.text('Unofficial client. Not affiliated with Mozilla or Firefox.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Cancel button cancels an in-flight manual connect despite pending connect action', (tester) async {
     final store = InMemoryCredentialStore();
     await store.writeSessionAuthHash('session-hash-123');
@@ -657,7 +694,7 @@ void main() {
       engine: engine,
     );
 
-    await tester.tap(find.byKey(const Key('connectButton')));
+    await tester.longPress(find.byKey(const Key('connectButton')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 

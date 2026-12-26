@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/config/singbox_config_builder.dart';
+import '../core/domain/provider_metadata.dart';
 
 final sharedPreferencesProvider = Provider<SharedPreferences>(
   (ref) => throw UnimplementedError('SharedPreferences is overridden in main()'),
@@ -25,6 +26,7 @@ class SettingsState {
     this.proxyPortMode = ProxyPortMode.auto,
     this.autoSwitchEnabled = false,
     this.autoSwitchIntervalSeconds = 15,
+    this.provider = VpnProviderId.windscribe,
   });
 
   final ThemeMode themeMode;
@@ -32,6 +34,7 @@ class SettingsState {
   final ProxyPortMode proxyPortMode;
   final bool autoSwitchEnabled;
   final int autoSwitchIntervalSeconds;
+  final VpnProviderId provider;
 
   SettingsState copyWith({
     ThemeMode? themeMode,
@@ -39,6 +42,7 @@ class SettingsState {
     ProxyPortMode? proxyPortMode,
     bool? autoSwitchEnabled,
     int? autoSwitchIntervalSeconds,
+    VpnProviderId? provider,
   }) =>
       SettingsState(
         themeMode: themeMode ?? this.themeMode,
@@ -47,6 +51,7 @@ class SettingsState {
         autoSwitchEnabled: autoSwitchEnabled ?? this.autoSwitchEnabled,
         autoSwitchIntervalSeconds:
             autoSwitchIntervalSeconds ?? this.autoSwitchIntervalSeconds,
+        provider: provider ?? this.provider,
       );
 }
 
@@ -55,6 +60,7 @@ class SettingsNotifier extends Notifier<SettingsState> {
   static const _proxyPortModeKey = 'proxy_port_mode_v1';
   static const _autoSwitchEnabledKey = 'auto_switch_enabled_v1';
   static const _autoSwitchIntervalKey = 'auto_switch_interval_sec_v1';
+  static const _providerKey = 'vpn_provider_v1';
   // Retained for future re-enablement of multi-language support.
   // ignore: unused_field
   static const _languageKey = 'language';
@@ -67,6 +73,7 @@ class SettingsNotifier extends Notifier<SettingsState> {
     final autoSwitchEnabled = prefs.getBool(_autoSwitchEnabledKey) ?? false;
     final autoSwitchInterval =
         normalizeAutoSwitchInterval(prefs.getInt(_autoSwitchIntervalKey));
+    final provider = VpnProviderId.fromStorage(prefs.getString(_providerKey));
     // English-only for now regardless of device locale or stored preference.
     return SettingsState(
       themeMode: _parseTheme(themeName),
@@ -74,6 +81,7 @@ class SettingsNotifier extends Notifier<SettingsState> {
       proxyPortMode: portMode,
       autoSwitchEnabled: autoSwitchEnabled,
       autoSwitchIntervalSeconds: autoSwitchInterval,
+      provider: provider,
     );
   }
 
@@ -109,6 +117,12 @@ class SettingsNotifier extends Notifier<SettingsState> {
     final isDark = state.themeMode == ThemeMode.dark ||
         (state.themeMode == ThemeMode.system && platformBrightness == Brightness.dark);
     await setThemeMode(isDark ? ThemeMode.light : ThemeMode.dark);
+  }
+
+  Future<void> setProvider(VpnProviderId provider) async {
+    final prefs = ref.read(sharedPreferencesProvider);
+    state = state.copyWith(provider: provider);
+    await prefs.setString(_providerKey, provider.storageId);
   }
 
   Future<void> setProxyPortMode(ProxyPortMode mode) async {

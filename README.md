@@ -3,12 +3,36 @@
 <img src="app/assets/icons/nexvpn_mark.png" width="112" alt="NexVPN ribbon logo">
 
 Independent VPN client for Windows and Android (Flutter UI + trimmed
-`SagerNet/sing-box` Go core). Version 1 implements only the **Windscribe
-HTTPS Proxy** mode (the HTTPS `CONNECT` proxy used by the official
-Windscribe browser extension).
+`SagerNet/sing-box` Go core) with two selectable providers:
 
-> Unofficial project. Not affiliated with Windscribe or SagerNet.
+- **Windscribe HTTPS Proxy** (the HTTPS `CONNECT` proxy used by the official
+  Windscribe browser extension, ports 443/9443 with Basic proxy credentials).
+- **Firefox IP Protection** (Mozilla FxA OAuth login, Guardian account
+  activation/quota, Remote Settings server list, and HTTPS `CONNECT` on port
+  2499/443 with a short-lived Guardian ProxyPass bearer JWT).
+
+The provider architecture is extensible: each provider supplies its own
+authentication/account lifecycle, server catalog, credential issuance, port
+policy, and sing-box config builder while sharing the tunnel state machine,
+latency probing, autopilot, cache, and platform engines.
+
+> Unofficial project. Not affiliated with Windscribe, SagerNet, Mozilla or
+> Firefox.
 > Licensed under GPL-3.0-or-later. See `THIRD_PARTY_NOTICES.md`.
+
+## Connection workflow
+
+Use Accounts to sign in independently to each service. Servers combines unlocked
+locations, with stars scoped to the account and service. Hold the ribbon on
+Connect to start or stop. A pending attempt can be cancelled with a tap.
+Fastest Switch compares fresh proxy RTT samples and rechecks the candidate
+and live path before staging a change. RTT measures latency, not bandwidth.
+Auto-switch remains a separate recovery policy for a failing path.
+
+The chart and Android notification measure payload bytes through the active
+proxy slot, including proxied DNS and active path checks. Direct LAN traffic,
+preflight checks and TLS framing are outside this meter. Totals follow the
+tunnel lifetime across verified reloads and may differ from provider billing.
 
 ## Visual identity
 
@@ -73,12 +97,13 @@ runtime; otherwise the app looks next to the exe, then in `core/bin/`.
 stdin, automatically selects a collision-free IPv4 `/30` TUN address
 checking live Windows network adapters (including WSL/Hyper-V/VPNs) and the
 IPv4 routing table (`GetIpForwardTable`), and retries up to 5 candidate
-subnets if WinTUN reports an address collision. After startup it accepts
+subnets if WinTUN reports an address collision. Only RFC 1918 and shared IPv4\nspace are eligible. Exhaustion stops startup. Windows also picks a fresh\nIPv6 ULA subnet checked against local adapters. After startup it accepts
 commands:
 
 ```
 probe [host] [timeoutMs]
 probe_diag [host] [timeoutMs]
+traffic
 stop
 ```
 
@@ -176,11 +201,28 @@ device (Android), so they are **not yet verified**:
 11. [ ] Same checks on Android with `ProxyVpnService` (build AARs + APK first).
 12. [ ] Sign out stops tunnel and clears stored session/credentials.
 
+### Firefox IP Protection live checks
+
+1. [ ] Sign in with a real Firefox account, including email 2FA, and sign out.
+2. [ ] Verify active, exhausted-quota, and suspended/no-subscription account states.
+3. [ ] Connect on default port 2499 and on a 443 node from a mixed-port catalog.
+4. [ ] Confirm Autopilot probes mixed-port nodes on their own ports and picks a reachable server.
+5. [ ] Confirm Auto-switch finds a mixed-port replacement and reloads on its port.
+6. [ ] Verify bearer JWT refresh on expiry and single credential refresh after `407`.
+7. [ ] Long session: keep the app open past token expiry, switch server, reconnect; FxA token rotation must persist.
+8. [ ] Same checks on Android; sign out clears `ff_*` session, credentials, and cached servers.
+
+See [`docs/live-testing.md`](docs/live-testing.md) for the coordinated
+Windscribe + Firefox test plan, Windows TUN safety checks, and evidence rules.
+
 ## CI
 
-`.github/workflows/build.yml` has a Windows job (core + Flutter + release
-artifact) and an Android job (AARs + APK). The Android job is untested and
-should be treated as unverified until run.
+The **NexVPN CI** check requires Go verification, Flutter analysis/tests,
+Windows packaging and Android packaging. To enforce it, an administrator
+can import [the branch ruleset](docs/main-ci.ruleset.json) in repository
+Settings → Rules → Rulesets, or add this check to the existing main rule.
+Only main is targeted. Tag and signing workflows remain separate.
+Check that the rule is active before relying on merge enforcement.
 
 ## Signed test releases and in-app updates
 

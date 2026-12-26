@@ -28,6 +28,16 @@ class WindowsTunnelEngine implements TunnelEngine {
 
   int _lifecycle = 0;
   Process? _process;
+
+  void sampleTraffic() {
+    if (_startedOk && !_stopping) {
+      try {
+        _process?.stdin.writeln('traffic');
+      } on StateError {
+        // Process already closed.
+      }
+    }
+  }
   Completer<void>? _startCompleter;
   Completer<ProbeResult>? _reloadCompleter;
   Completer<ProbeResult>? _probeCompleter;
@@ -177,6 +187,12 @@ class WindowsTunnelEngine implements TunnelEngine {
       return;
     }
     final kind = (map['event'] ?? '').toString();
+    if (kind == 'traffic') {
+      if (!_events.isClosed) {
+        _events.add(EngineEvent(kind: kind, down: map['down'] as int? ?? 0, up: map['up'] as int? ?? 0));
+      }
+      return;
+    }
     switch (kind) {
       case 'status':
         final state = (map['state'] ?? '').toString();
