@@ -1,7 +1,7 @@
 name: nexvpn
 description: "NexVPN - independent Windscribe HTTPS Proxy client (unofficial)."
 publish_to: 'none'
-version: 0.2.2+4
+version: 0.2.3+5
 
 environment:
   sdk: ^3.10.0

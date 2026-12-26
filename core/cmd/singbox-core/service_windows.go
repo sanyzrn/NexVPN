@@ -26,7 +26,7 @@ import (
 const (
 	nexvpnServiceName = "NexVPNService"
 	nexvpnServicePipe = `\\.\pipe\nexvpn-service-v1`
-	appVersionString  = "0.2.2"
+	appVersionString  = "0.2.3"
 )
 
 var (
