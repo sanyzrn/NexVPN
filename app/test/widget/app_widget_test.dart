@@ -438,8 +438,12 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    final afterRo = tester.getTopLeft(find.text('Romania')).dy;
-    final afterDe = tester.getTopLeft(find.text('Germany')).dy;
+    expect(find.text('Romania'), findsNothing);
+    expect(find.text('Germany'), findsNothing);
+    expect(find.textContaining('fra ·'), findsOneWidget);
+    expect(find.textContaining('otp ·'), findsOneWidget);
+    final afterRo = tester.getTopLeft(find.byKey(const ValueKey('latency-dc-1'))).dy;
+    final afterDe = tester.getTopLeft(find.byKey(const ValueKey('latency-dc-2'))).dy;
     expect(afterDe, lessThan(afterRo));
   });
 

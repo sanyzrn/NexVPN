@@ -1,3 +1,4 @@
+import 'package:nexvpn/core/config/singbox_config_builder.dart';
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -136,6 +137,27 @@ class _SlowCatalog extends FakeVpnProvider {
 }
 
 void main() {
+  test('all probes timing out still allow one permitted Autopilot DC', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final store = InMemoryCredentialStore();
+    await store.writeCachedSession(testSession);
+    await store.writeProxyCredentials(testCredentials);
+    final engine = FakeTunnelEngine();
+    final api = FakeVpnProvider(nodes: [node(), node(dcId: 2, locked: true, host: 'locked.example.com')]);
+    final prober = _CountingLatencyProber((host) => HostLatencyEntry(host: host,
+        port: 443, state: HostLatencyState.unreachable, status: ProbeStatus.timeout,
+        measuredAt: DateTime.now()));
+    final container = await makeContainer(prefs: prefs, provider: api, store: store,
+        engine: engine, latencyProber: prober);
+    addTearDown(container.dispose);
+    container.read(authProvider);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(await container.read(tunnelProvider.notifier).connectAutopilot(), isTrue);
+    expect(engine.startedConfigs.single, isNot(contains('locked.example.com')));
+    expect(engine.probeCalls, 1);
+  });
+
   test('cold restore rebuild joins slow catalog and ignores late prior account', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -417,12 +439,14 @@ void main() {
       for (var i = 1; i <= 6; i++)
         'dead-$i.example.com': HostLatencyEntry(
           host: 'dead-$i.example.com',
+          port: 443,
           state: HostLatencyState.unreachable,
           measuredAt: now,
         ),
     };
     final controller = TunnelController(
       provider: provider,
+      initialPortMode: ProxyPortMode.port443,
       engine: engine,
       store: store,
       latencyProber: prober,

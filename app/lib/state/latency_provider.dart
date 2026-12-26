@@ -48,8 +48,8 @@ class LatencyState {
     HostLatencyEntry? unreachable;
     for (final node in dcNodes) {
       final e = byHost[node.hostname];
-      if (e == null || e.state == HostLatencyState.untested) continue;
-      if (e.state == HostLatencyState.reachable && e.rttMs != null) {
+      if (node.locked || e == null || (e.state != HostLatencyState.measuring && !e.isFresh())) continue;
+      if (e.state == HostLatencyState.reachable && (e.rttMs ?? 0) > 0) {
         if (bestReachable == null || e.rttMs! < bestReachable.rttMs!) {
           bestReachable = e;
         }
@@ -81,7 +81,7 @@ class LatencyState {
     HostLatencyEntry? best;
     for (final list in dcs.values) {
       final e = dcEntry(list);
-      if (e != null && e.state == HostLatencyState.reachable && e.rttMs != null) {
+      if (e != null && e.state == HostLatencyState.reachable && (e.rttMs ?? 0) > 0) {
         if (best == null || e.rttMs! < best.rttMs!) best = e;
       }
     }
@@ -100,6 +100,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
 
   @override
   LatencyState build() {
+    _disposed = false;
     ref.onDispose(() {
       _disposed = true;
       _sweepGen++;
@@ -123,19 +124,16 @@ class LatencyNotifier extends Notifier<LatencyState> {
   void cancelSweep() {
     _sweepGen++;
     if (!_disposed && state.sweeping) {
-      state = state.copyWith(sweeping: false);
+      state = state.copyWith(sweeping: false, byHost: {
+        for (final e in state.byHost.entries)
+          if (e.value.state != HostLatencyState.measuring) e.key: e.value,
+      });
     }
   }
 
-  /// Marks all cached latency entries stale after a network/ISP switch so the
-  /// next connect or sweep re-measures on the new path while preserving the
-  /// last values for display until refreshed.
   void markAllStale() {
-    if (_disposed || state.byHost.isEmpty) return;
-    final next = <String, HostLatencyEntry>{
-      for (final e in state.byHost.entries) e.key: e.value.markStale(),
-    };
-    state = state.copyWith(byHost: next);
+    _sweepGen++;
+    if (!_disposed) state = LatencyState(sortByLatency: state.sortByLatency);
   }
 
   /// Clears all latency measurements (used on sign-out).
@@ -167,7 +165,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
 
     final targets = <String>[];
     for (final group in unlockedByDc.values) {
-      final ordered = orderSiblingsByLatency(group, state.byHost);
+      final ordered = orderSiblingsByLatency(group, state.byHost, expectedPort: primaryPort);
       final host = ordered.first.hostname;
       final existing = state.byHost[host];
       if (!force && existing != null && existing.isFresh(expectedPort: primaryPort)) continue;
@@ -205,7 +203,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
         hosts: targets,
         credentials: creds,
         port: primaryPort,
-        timeoutMs: 3200,
+        timeoutMs: 4500,
         concurrency: 6,
         excludeTunIp: excludeTunIp,
         isCancelled: () => _disposed || gen != _sweepGen,
@@ -213,7 +211,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
           if (_disposed || gen != _sweepGen) return;
           if (ports.length > 1 &&
               entry.state == HostLatencyState.unreachable &&
-              entry.status != ProbeStatus.dnsError) {
+              entry.status != ProbeStatus.dnsError && entry.status != ProbeStatus.tlsError) {
             retryAltTargets.add(entry.host);
           }
           done++;
@@ -222,7 +220,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
           state = state.copyWith(
             byHost: updated,
             completed: done,
-            sweeping: done < targets.length,
+            sweeping: true,
           );
         },
       );
@@ -232,7 +230,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
           hosts: retryAltTargets,
           credentials: creds,
           port: ports[1],
-          timeoutMs: 3000,
+          timeoutMs: 4500,
           concurrency: 6,
           excludeTunIp: excludeTunIp,
           isCancelled: () => _disposed || gen != _sweepGen,
@@ -248,7 +246,10 @@ class LatencyNotifier extends Notifier<LatencyState> {
       }
     } finally {
       if (!_disposed && gen == _sweepGen) {
-        state = state.copyWith(sweeping: false);
+        state = state.copyWith(sweeping: false, byHost: {
+        for (final e in state.byHost.entries)
+          if (e.value.state != HostLatencyState.measuring) e.key: e.value,
+      });
       }
     }
   }

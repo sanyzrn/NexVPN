@@ -1,6 +1,4 @@
-import 'dart:io';
-
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:country_flags/country_flags.dart' as flags;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -549,19 +547,7 @@ class StatusDot extends StatelessWidget {
   }
 }
 
-/// Converts an ISO country code (e.g. "DE") to a flag emoji.
-String countryFlag(String countryCode) {
-  final code = countryCode.trim().toUpperCase();
-  if (code.length != 2 || !RegExp(r'^[A-Z]{2}$').hasMatch(code)) return '🌐';
-  final buffer = StringBuffer();
-  for (final rune in code.runes) {
-    buffer.writeCharCode(0x1F1E6 + (rune - 0x41));
-  }
-  return buffer.toString();
-}
-
-/// Compact country badge: crisp ISO-2 monogram on Windows (where system
-/// emoji fonts omit color flag glyphs) and native color flag emoji elsewhere.
+/// Compiled vector assets bundled with both desktop and mobile builds.
 class CountryBadge extends StatelessWidget {
   const CountryBadge({super.key, this.countryCode, this.compact = false});
 
@@ -579,19 +565,13 @@ class CountryBadge extends StatelessWidget {
     Widget inner;
     if (!validCode) {
       inner = Icon(Icons.public, size: compact ? 13 : 14.5, color: c.info);
-    } else if (!kIsWeb && Platform.isWindows) {
-      inner = Text(
-        code,
-        style: TextStyle(
-          fontSize: compact ? 9.5 : 10,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.4,
-          color: c.textSecondary,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
-      );
     } else {
-      inner = Text(countryFlag(code), style: TextStyle(fontSize: compact ? 12.5 : 14));
+      inner = flags.CountryFlag.fromCountryCode(
+        code == 'UK' ? 'GB' : code,
+        theme: flags.ImageTheme(width: width - 2, height: height - 2,
+            shape: const flags.RoundedRectangle(4)),
+        fallback: Icon(Icons.public, size: 14, color: c.info),
+      );
     }
 
     return Container(

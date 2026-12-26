@@ -38,6 +38,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
   bool _bestBusy = false;
   bool _refreshingAndPinging = false;
   bool _autoSwept = false;
+  final _order = <int, int>{};
 
   @override
   void dispose() {
@@ -56,7 +57,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
     final ordered = orderSiblingsByLatency(dcNodes, latency);
     if (ordered.isNotEmpty) {
       final top = ordered.first;
-      if (latency[top.hostname]?.state == HostLatencyState.reachable) {
+      if (latency[top.hostname]?.isFresh() == true && latency[top.hostname]?.state == HostLatencyState.reachable) {
         return top;
       }
     }
@@ -155,7 +156,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
       final ok = await ref.read(tunnelProvider.notifier).connectAutopilot();
       if (!mounted) return;
       final result = ref.read(tunnelProvider);
-      if (ok || result.state == TunnelState.connected) {
+      if (ok && result.error == null) {
         setState(() => _staged = null);
         widget.onConnected();
       } else if (result.error != null) {
@@ -181,7 +182,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
     await ref.read(tunnelProvider.notifier).connect(staged, siblings: siblings);
     if (!mounted) return;
     final result = ref.read(tunnelProvider);
-    if (result.state == TunnelState.connected) {
+    if (result.state == TunnelState.connected && result.error == null) {
       setState(() => _staged = null);
       widget.onConnected();
     } else if (result.error != null) {
@@ -211,6 +212,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
             _autoSwept = false;
             _staged = null;
             _expandedCountries.clear();
+            _order.clear();
             _userToggledExpansion = false;
           });
         }
@@ -268,7 +270,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
         : null;
 
     // Clear stale staged node if it no longer exists in the unlocked list.
-    final staged = (_staged != null && unlockedNodes.any((n) => n.dcId == _staged!.dcId))
+    final staged = (_staged != null && unlockedNodes.any((n) => n.dcId == _staged!.dcId && n.hostname == _staged!.hostname))
         ? _staged
         : null;
 
@@ -470,29 +472,45 @@ class _ServersViewState extends ConsumerState<ServersView> {
 
                   final entries = countries.entries.toList();
                   if (latency.sortByLatency) {
-                    entries.sort((a, b) {
-                      int bestRank(Map<int, List<ServerNode>> m) {
-                        var best = 3;
-                        for (final list in m.values) {
-                          final r = latency.dcSortRank(list);
-                          if (r < best) best = r;
-                        }
-                        return best;
+                    final rows = [for (final bucket in countries.values) ...bucket.dcs.entries];
+                    final times = {for (final row in rows) row.key: latency.dcSortRtt(row.value)};
+                    // Keep the user's scroll target stable during streamed probe batches.
+                    rows.sort((a, b) {
+                      if (latency.sweeping && _order.isNotEmpty) {
+                        final prior = (_order[a.key] ?? 999999).compareTo(_order[b.key] ?? 999999);
+                        if (prior != 0) return prior;
                       }
-
-                      int bestRtt(Map<int, List<ServerNode>> m) {
-                        var best = 999999;
-                        for (final list in m.values) {
-                          final r = latency.dcSortRtt(list);
-                          if (r < best) best = r;
-                        }
-                        return best;
-                      }
-
-                      final rankCmp = bestRank(a.value.dcs).compareTo(bestRank(b.value.dcs));
-                      if (rankCmp != 0) return rankCmp;
-                      return bestRtt(a.value.dcs).compareTo(bestRtt(b.value.dcs));
+                      final byTime = times[a.key]!.compareTo(times[b.key]!);
+                      return byTime != 0 ? byTime : a.key.compareTo(b.key);
                     });
+                    if (!latency.sweeping || _order.isEmpty) {
+                      _order.clear();
+                      for (final row in rows) {
+                        _order[row.key] = _order.length;
+                      }
+                    }
+                    return Column(
+                      children: [
+                        for (final row in rows)
+                          Padding(
+                            key: ValueKey('latency-dc-${row.key}'),
+                            padding: const EdgeInsets.only(bottom: 7),
+                            child: _DatacenterTile(
+                              countryCode: row.value.first.countryCode,
+                              city: row.value.first.city.isEmpty ? row.value.first.nick : row.value.first.city,
+                              nick: row.value.first.nick.isEmpty ? 'DC ${row.key}' : row.value.first.nick,
+                              hostCount: row.value.length,
+                              health: row.value.first.health,
+                              latencyEntry: latency.dcEntry(row.value),
+                              selected: staged?.dcId == row.key,
+                              active: activeDcId == row.key,
+                              onTap: () => setState(() {
+                                _staged = activeDcId == row.key ? null : _pickHostForDatacenter(row.value);
+                              }),
+                            ),
+                          ),
+                      ],
+                    );
                   }
 
                   final defaultExpandedKey =
@@ -508,7 +526,6 @@ class _ServersViewState extends ConsumerState<ServersView> {
                             countryName: entry.value.name,
                             dcs: entry.value.dcs,
                             latency: latency,
-                            sortByLatency: latency.sortByLatency,
                             expanded: query.isNotEmpty ||
                                 _expandedCountries.contains(entry.key) ||
                                 entry.key == defaultExpandedKey,
@@ -981,7 +998,6 @@ class _CountryGroup extends StatelessWidget {
     required this.countryName,
     required this.dcs,
     required this.latency,
-    required this.sortByLatency,
     required this.expanded,
     required this.selectedDcId,
     required this.activeDcId,
@@ -993,7 +1009,6 @@ class _CountryGroup extends StatelessWidget {
   final String countryName;
   final Map<int, List<ServerNode>> dcs;
   final LatencyState latency;
-  final bool sortByLatency;
   final bool expanded;
   final int? selectedDcId;
   final int? activeDcId;
@@ -1006,13 +1021,6 @@ class _CountryGroup extends StatelessWidget {
     final c = context.colors;
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final dcEntries = dcs.entries.toList();
-    if (sortByLatency) {
-      dcEntries.sort((a, b) {
-        final rankCmp = latency.dcSortRank(a.value).compareTo(latency.dcSortRank(b.value));
-        if (rankCmp != 0) return rankCmp;
-        return latency.dcSortRtt(a.value).compareTo(latency.dcSortRtt(b.value));
-      });
-    }
     final bestCountry = latency.countryBestEntry(dcs);
     final hasActive = activeDcId != null && dcs.containsKey(activeDcId);
 
@@ -1117,6 +1125,7 @@ class _CountryGroup extends StatelessWidget {
 
 class _DatacenterTile extends StatelessWidget {
   const _DatacenterTile({
+    this.countryCode,
     required this.city,
     required this.nick,
     required this.hostCount,
@@ -1127,6 +1136,7 @@ class _DatacenterTile extends StatelessWidget {
     required this.onTap,
   });
 
+  final String? countryCode;
   final String city;
   final String nick;
   final int hostCount;
@@ -1161,6 +1171,9 @@ class _DatacenterTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
           child: Row(
             children: [
+              if (countryCode != null)
+                CountryBadge(countryCode: countryCode, compact: true)
+              else
               Container(
                 width: 7,
                 height: 7,
