@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 )
 
 // DefaultPreferred is the fallback TUN address when a config omits one.
@@ -88,6 +89,9 @@ func CollectHostPrefixes() ([]netip.Prefix, error) {
 		add(rp)
 	}
 
+	if runtime.GOOS == "windows" && (ifaceErr != nil || routeErr != nil) {
+		return nil, fmt.Errorf("incomplete network inventory: interfaces=%v routes=%v", ifaceErr, routeErr)
+	}
 	if ifaceErr != nil && routeErr != nil {
 		return nil, fmt.Errorf("collect interfaces: %w; collect routes: %v", ifaceErr, routeErr)
 	}
@@ -142,7 +146,7 @@ func Select(preferred string, occupied []netip.Prefix, excluded []netip.Prefix) 
 
 	if preferred != "" {
 		pref, err := netip.ParsePrefix(preferred)
-		if err == nil && pref.Addr().Is4() && pref.Bits() >= 24 && pref.Bits() <= 30 {
+		if err == nil && pref.Addr().Is4() && pref.Addr().IsPrivate() && pref.Bits() == 30 && pref.Addr() == pref.Masked().Addr().Next() {
 			if !overlapsAny(pref, occupied, excluded) {
 				sel.Selected = pref.String()
 				sel.Replaced = false
@@ -151,83 +155,42 @@ func Select(preferred string, occupied []netip.Prefix, excluded []netip.Prefix) 
 		}
 	}
 
-	// Search deterministic RFC 1918 /30 pools first, avoiding 198.18.0.0/15
-	// which fake-IP VPNs commonly claim.
-	searchThird := func(first, second byte, startThird, endThird int) (netip.Prefix, bool) {
-		for third := startThird; third <= endThird; third++ {
-			// Step through /30 blocks inside the /24, starting at .1/30.
-			for host := 1; host < 252; host += 4 {
-				// Skip .141/.142? No, keep deterministic coverage.
-				cand := netip.PrefixFrom(netip.AddrFrom4([4]byte{first, second, byte(third), byte(host)}), 30)
-				if !overlapsAny(cand, occupied, excluded) {
-					return cand, true
-				}
+	// Split only partially occupied blocks. A covering corporate route
+	// prunes its entire subtree, even with no free private space.
+	blocked := make([]netip.Prefix, 0, len(occupied)+len(excluded))
+	for _, p := range occupied {
+		if isRelevantConflict(p) {
+			blocked = append(blocked, p.Masked())
+		}
+	}
+	blocked = append(blocked, excluded...)
+	var search func(netip.Prefix) (netip.Addr, bool)
+	search = func(block netip.Prefix) (netip.Addr, bool) {
+		partial := false
+		for _, p := range blocked {
+			if !p.Overlaps(block) {
+				continue
 			}
-		}
-		return netip.Prefix{}, false
-	}
-
-	// 1. Preferred 172.26.142.1/30..172.31.x, then 172.20..172.25, then 172.16..172.19
-	//    (naturally skipping WSL 172.19.0.0/20 and any existing VPN adapters).
-	secondOrder := []byte{26, 27, 28, 29, 30, 31, 25, 24, 23, 22, 21, 20, 18, 17, 16, 19}
-	for _, second := range secondOrder {
-		start := 142
-		if second != 26 {
-			start = 10
-		}
-		if cand, ok := searchThird(172, second, start, 250); ok {
-			sel.Selected = cand.String()
-			sel.Replaced = cand.String() != preferred
-			return sel, nil
-		}
-		if start > 1 {
-			if cand, ok := searchThird(172, second, 1, start-1); ok {
-				sel.Selected = cand.String()
-				sel.Replaced = cand.String() != preferred
-				return sel, nil
+			if p.Bits() <= block.Bits() || block.Bits() == 30 {
+				return netip.Addr{}, false
 			}
+			partial = true
 		}
-	}
-
-	// 2. High 10.250-254.x.1/30 RFC 1918 fallback.
-	for second := byte(250); second <= 254; second++ {
-		if cand, ok := searchThird(10, second, 1, 250); ok {
-			sel.Selected = cand.String()
-			sel.Replaced = cand.String() != preferred
-			return sel, nil
+		if !partial {
+			return block.Addr().Next(), true
 		}
-	}
-
-	// 3. CGNAT 100.120-127.x.1/30 fallback (checked against Tailscale/ISP).
-	for second := byte(120); second <= 127; second++ {
-		if cand, ok := searchThird(100, second, 1, 250); ok {
-			sel.Selected = cand.String()
-			sel.Replaced = cand.String() != preferred
-			return sel, nil
+		n := block.Bits()
+		if host, ok := search(netip.PrefixFrom(block.Addr(), n+1)); ok {
+			return host, true
 		}
+		raw := block.Addr().As4()
+		raw[n/8] |= 1 << (7 - n%8)
+		return search(netip.PrefixFrom(netip.AddrFrom4(raw), n+1))
 	}
-
-	// 4. High 192.168.240-254.1/30 fallback.
-	if cand, ok := searchThird(192, 168, 240, 254); ok {
-		sel.Selected = cand.String()
-		sel.Replaced = cand.String() != preferred
-		return sel, nil
-	}
-
-	// 5. IANA documentation ranges (TEST-NET-1/2/3). Other VPNs, WSL,
-	// Hyper-V and corporate networks often install broad RFC 1918/CGNAT
-	// routes (10/8, 172.16/12, 192.168/16, 100.64/10) that cover every
-	// private candidate. These non-global ranges are outside those broad
-	// routes, the 198.18.0.0/15 fake-IP range, and link-local/loopback,
-	// so a /30 here cannot steal traffic from another VPN or LAN route.
-	for _, block := range []struct{ first, second, third byte }{
-		{192, 0, 2},
-		{198, 51, 100},
-		{203, 0, 113},
-	} {
-		if cand, ok := searchThird(block.first, block.second, int(block.third), int(block.third)); ok {
-			sel.Selected = cand.String()
-			sel.Replaced = cand.String() != preferred
+	for _, pool := range []string{"172.26.142.0/24", "172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16", "100.64.0.0/10"} {
+		if host, ok := search(netip.MustParsePrefix(pool)); ok {
+			sel.Selected = netip.PrefixFrom(host, 30).String()
+			sel.Replaced = sel.Selected != preferred
 			return sel, nil
 		}
 	}

@@ -43,9 +43,7 @@ curl.exe -s https://api.ipify.org
 2. [ ] Confirm normal browsing and DNS work with the VPN app closed.
 3. [ ] Confirm the host has broad private routes (`10/8`, `100.64/10`,
        `172.16/12`, `192.168/16`) if applicable; the TUN allocator should pick
-       a non-conflicting address, including documentation ranges
-       (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) when private pools
-       are occupied.
+       a free private or shared /30, or stop before TUN creation when exhausted.
 4. [ ] After every connect/disconnect, compare `route print -4` with the
        baseline. Other VPN adapters/routes must still exist and system DNS and
        default gateway must still work.

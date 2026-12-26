@@ -83,7 +83,7 @@ func classifyStartError(err error) string {
 		return "admin_required"
 	case strings.Contains(lower, "wintun"):
 		return "wintun_missing"
-	case isTunCollisionError(err):
+	case isTunCollisionError(err), strings.Contains(lower, "no collision-free"):
 		return "tun_collision"
 	default:
 		return "core_start_failed"
@@ -109,13 +109,16 @@ func startWithCollisionRetry(r *runner.Runner, configJSON string) (*tunaddr.Sele
 	bootstrapped, _ := runner.ResolveProxyHosts(resolveCtx, configJSON, 4*time.Second)
 	resolveCancel()
 
-	occupied, _ := tunaddr.CollectHostPrefixes()
 	var excluded []netip.Prefix
 	var lastErr error
 	var lastSel *tunaddr.Selection
 
 	const maxAttempts = 5
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		occupied, inventoryErr := tunaddr.CollectHostPrefixes()
+		if inventoryErr != nil {
+			return nil, inventoryErr
+		}
 		effective, sel, err := tunaddr.RewriteTunConfig(bootstrapped, occupied, excluded)
 		if err != nil {
 			return nil, err

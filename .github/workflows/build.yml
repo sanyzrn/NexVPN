@@ -3,6 +3,7 @@ name: build
 on:
   push:
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -78,3 +79,16 @@ jobs:
         with:
           name: NexVPN-android
           path: app/build/app/outputs/flutter-apk/app-release.apk
+
+  required:
+    name: NexVPN CI
+    if: always()
+    needs: [verify, windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require verification and both platform builds
+        env:
+          VERIFY: ${{ needs.verify.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          ANDROID: ${{ needs.android.result }}
+        run: test "$VERIFY/$WINDOWS/$ANDROID" = success/success/success
