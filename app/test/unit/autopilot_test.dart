@@ -19,6 +19,22 @@ ServerNode node(int dcId, String cc, String city, String host, {int health = 2, 
     );
 
 void main() {
+  test('timeouts remain provisional and stale or other-port RTT never leads', () {
+    final now = DateTime.now();
+    final hosts = [node(1,'DE','Frankfurt','slow'), node(2,'FR','Paris','other')];
+    final slow = HostLatencyEntry(host: 'slow', state: HostLatencyState.unreachable,
+        measuredAt: now, status: ProbeStatus.timeout, port: 443);
+    final other = HostLatencyEntry(host: 'other', state: HostLatencyState.reachable,
+        measuredAt: now, rttMs: 1, port: 9443);
+    expect(slow.isFresh(now: now.add(const Duration(seconds: 31))), isFalse);
+    expect(other.isFresh(expectedPort: 443), isFalse);
+    expect(other.isFresh(now: now.subtract(const Duration(seconds: 1))), isFalse);
+    final ranked = rankAutopilotCandidates(shortlist: [[hosts.first], [hosts.last]],
+        latencyByHost: {'slow': slow, 'other': other.markStale()});
+    expect(ranked, hasLength(2));
+    expect(ranked.every((c) => c.latencyMs == null), isTrue);
+  });
+
   test('orderSiblingsByLatency puts reachable fastest first, untested middle, unreachable last', () {
     final nodes = <ServerNode>[
       node(1, 'RO', 'Bucharest', 'dead.ro'),

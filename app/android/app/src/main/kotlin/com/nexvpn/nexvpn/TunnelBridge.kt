@@ -21,6 +21,9 @@ object TunnelBridge {
     @Volatile
     private var running = false
 
+    @Volatile
+    var notification: ((String, String) -> Unit)? = null
+
     fun setEventSink(sink: EventChannel.EventSink?) {
         eventSink = sink
     }
@@ -120,7 +123,7 @@ object TunnelBridge {
     fun onStopped(reason: String = "stopped") {
         val wasRunning = running
         running = false
-        if (wasRunning || reason == "revoked") {
+        if (wasRunning || reason == "revoked" || reason == "manual") {
             emitEvent(
                 hashMapOf(
                     "event" to "status",

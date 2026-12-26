@@ -40,12 +40,18 @@ class ProxyVpnService : VpnService(), PlatformBridge {
     @Volatile
     private var lastDefaultNetworkName: String? = null
 
+    @Volatile private var lastNetwork: Network? = null
+
     @Volatile
     private var myTunName: String? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || intent.action == ACTION_STOP) {
             stopping = true
+            TunnelBridge.cancelPendingStart()
+            if (intent?.getBooleanExtra("manual", false) == true) {
+                TunnelBridge.onStopped("manual")
+            }
             val stopSeq = startGen.incrementAndGet()
             stopWorker.execute {
                 if (startGen.get() != stopSeq) return@execute
@@ -66,7 +72,17 @@ class ProxyVpnService : VpnService(), PlatformBridge {
         }
         stopping = false
         val myGen = startGen.incrementAndGet()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForeground(NOTIFICATION_ID, buildNotification("Connecting", ""))
+        TunnelBridge.notification = { status, location ->
+            if (!stopping) {
+                try {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(NOTIFICATION_ID, buildNotification(status, location))
+                } catch (_: SecurityException) {
+                    // Android may suppress the drawer entry when permission is denied.
+                }
+            }
+        }
         worker.execute {
             try {
                 if (stopping || startGen.get() != myGen) return@execute
@@ -94,6 +110,7 @@ class ProxyVpnService : VpnService(), PlatformBridge {
     override fun onRevoke() {
         stopping = true
         startGen.incrementAndGet()
+        TunnelBridge.cancelPendingStart()
         shutdown("revoked")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -111,6 +128,7 @@ class ProxyVpnService : VpnService(), PlatformBridge {
 
     @Synchronized
     private fun shutdown(reason: String) {
+        TunnelBridge.notification = null
         try {
             Mobile.stopTunnel()
         } catch (_: Throwable) {
@@ -121,7 +139,7 @@ class ProxyVpnService : VpnService(), PlatformBridge {
         TunnelBridge.onStopped(reason)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(status: String, location: String): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -143,9 +161,18 @@ class ProxyVpnService : VpnService(), PlatformBridge {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val disconnect = PendingIntent.getService(
+            this, 1, Intent(this, ProxyVpnService::class.java)
+                .setAction(ACTION_STOP).putExtra("manual", true),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return builder
-            .setContentTitle("NexVPN")
-            .setContentText("Tunnel is active")
+            .addAction(Notification.Action.Builder(null, "Disconnect", disconnect).build())
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentTitle("NexVPN · $status")
+            .setContentText(location.ifBlank { "HTTPS Proxy" })
             .setSmallIcon(R.drawable.ic_nexvpn_notification)
             .setContentIntent(openIntent)
             .setOngoing(true)
@@ -249,6 +276,8 @@ class ProxyVpnService : VpnService(), PlatformBridge {
             }
 
             override fun onLost(network: Network) {
+                if (network != lastNetwork) return
+                lastNetwork = null
                 val hadNetwork = lastDefaultNetworkName != null
                 lastDefaultNetworkName = null
                 Mobile.updateDefaultInterface("", -1, false, false)
@@ -280,10 +309,13 @@ class ProxyVpnService : VpnService(), PlatformBridge {
             } catch (_: Throwable) {
                 -1
             }
+            val changed = lastNetwork != network
+            lastNetwork = network
             val prev = lastDefaultNetworkName
             lastDefaultNetworkName = name
             Mobile.updateDefaultInterface(name, index, isMetered, false)
-            if (fromCallback && prev != name) {
+            if (fromCallback && (changed || prev != name)) {
+                Mobile.resetNetwork()
                 TunnelBridge.onNetworkChanged(if (prev == null) "available" else "switched")
             }
         } catch (_: Throwable) {

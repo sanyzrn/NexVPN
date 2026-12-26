@@ -23,6 +23,8 @@ dependencies:
   tray_manager: ^0.5.3
   intl: any
   cupertino_icons: ^1.0.8
+  country_flags: 4.2.0
+  connectivity_plus: 7.3.2
 
 dev_dependencies:
   flutter_test:

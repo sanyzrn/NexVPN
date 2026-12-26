@@ -44,8 +44,9 @@ class WindscribeModels {
   static AuthSession parseSession(Map<String, dynamic> json, {String? fallbackSessionHash}) {
     final data = _asMap(json['data']);
     final hash = (data['session_auth_hash'] ?? fallbackSessionHash ?? '').toString();
-    if (hash.isEmpty) {
-      throw const AppError(AppErrorCode.sessionInvalid, detail: 'session response has no auth hash');
+    if (hash.isEmpty || data['username'] is! String || (data['username'] as String).trim().isEmpty) {
+      // Only a definitive provider error can revoke the cached account.
+      throw const AppError(AppErrorCode.serverUnavailable, detail: 'incomplete session response');
     }
     final rawAlc = data['alc'];
     final alc = rawAlc is List

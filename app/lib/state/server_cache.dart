@@ -147,9 +147,12 @@ class ServerCatalogCache {
               'locked': n.locked,
             })
         .toList(growable: false);
-    await _prefs.setString(_serversKey(key), jsonEncode(payload));
-    await _prefs.setString(_metaKey(key), _entitlementMetaFor(session));
-    await _prefs.setInt(_tsKey(key), _now().millisecondsSinceEpoch);
+    // Enqueue the entire snapshot before yielding to a login or sign-out.
+    await Future.wait([
+      _prefs.setString(_serversKey(key), jsonEncode(payload)),
+      _prefs.setString(_metaKey(key), _entitlementMetaFor(session)),
+      _prefs.setInt(_tsKey(key), _now().millisecondsSinceEpoch),
+    ]);
   }
 
   int? readLastConnectedDcId({AuthSession? session}) {

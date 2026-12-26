@@ -156,11 +156,14 @@ class FakeTunnelEngine implements TunnelEngine {
   }
 
   @override
-  Future<void> reload(String configJson, {String? probeConfigJson}) async {
+  Future<ProbeResult> reload(String configJson, {required bool Function() shouldCommit, String? probeConfigJson}) async {
     if (startError != null) throw startError!;
     reloadedConfigs.add(configJson);
     startedConfigs.add(configJson);
     if (probeConfigJson != null) startedProbeConfigs.add(probeConfigJson);
+    final result = await probe();
+    if (result.ok && !shouldCommit()) return ProbeResult.failure(ProbeStatus.connectFailed, 'aborted');
+    return result;
   }
 
   @override

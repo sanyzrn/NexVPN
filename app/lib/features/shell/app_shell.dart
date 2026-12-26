@@ -43,6 +43,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      ref.read(tunnelProvider.notifier).controller.onResume();
       unawaited(ref.read(authProvider.notifier).refreshIfStale());
       unawaited(ref.read(serversStateProvider.notifier).refreshIfStale());
     }

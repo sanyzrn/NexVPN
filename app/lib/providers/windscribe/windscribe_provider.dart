@@ -87,8 +87,8 @@ class WindscribeProvider implements VpnProvider {
       final session = WindscribeModels.parseSession(json).copyWith(
         lastVerifiedAt: DateTime.now().toUtc(),
       );
-      await _store.writeCachedSession(session);
-      _logger?.info('login ok user=${session.username} premium=${session.isPremium}');
+      // The auth notifier owns persistence after checking the request generation.
+      _logger?.info('login ok');
       return LoginResult(outcome: LoginOutcome.authenticated, session: session);
     } on AppError catch (err) {
       // Once POST /Session responds with 1340/1341, the single-use secure_token
@@ -135,7 +135,6 @@ class WindscribeProvider implements VpnProvider {
     final session = WindscribeModels.parseSession(json, fallbackSessionHash: hash).copyWith(
       lastVerifiedAt: DateTime.now().toUtc(),
     );
-    await _store.writeCachedSession(session);
     return session;
   }
 
@@ -145,7 +144,6 @@ class WindscribeProvider implements VpnProvider {
     final refreshed = WindscribeModels.parseSession(json, fallbackSessionHash: session.sessionAuthHash).copyWith(
       lastVerifiedAt: DateTime.now().toUtc(),
     );
-    await _store.writeCachedSession(refreshed);
     return refreshed;
   }
 
@@ -169,7 +167,7 @@ class WindscribeProvider implements VpnProvider {
   @override
   Future<ProxyCredentials> fetchProxyCredentials(AuthSession session) async {
     final credentials = await _client.serverCredentials(session.sessionAuthHash);
-    await _store.writeProxyCredentials(credentials);
+    await _store.writeProxyCredentials(credentials, forSession: session.sessionAuthHash);
     return credentials;
   }
 

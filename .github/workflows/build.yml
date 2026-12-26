@@ -5,7 +5,27 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - run: python -m unittest discover -s scripts
+      - working-directory: core
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
   windows:
     runs-on: windows-latest
     steps:
@@ -21,11 +41,16 @@ jobs:
           cache: true
       - name: Build core and app
         shell: pwsh
-        run: ./scripts/build_windows.ps1
+        run: ./scripts/build_windows.ps1 -Installer
       - uses: actions/upload-artifact@v4
         with:
           name: NexVPN-windows
           path: app/build/windows/x64/runner/Release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NexVPN-setup-test
+          path: dist/NexVPN-Setup-*.exe
+          if-no-files-found: error
 
   android:
     runs-on: ubuntu-latest

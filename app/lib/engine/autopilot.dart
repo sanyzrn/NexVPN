@@ -1,3 +1,4 @@
+import '../core/domain/tunnel_engine.dart';
 import '../core/domain/server_node.dart';
 import 'latency_service.dart';
 
@@ -66,7 +67,7 @@ List<List<ServerNode>> buildAutopilotShortlist({
     final nodes = pool[dcId];
     if (nodes != null && nodes.isNotEmpty) {
       pickedIds.add(dcId);
-      shortlist.add(orderSiblingsByLatency(nodes, latencyByHost));
+      shortlist.add(orderSiblingsByLatency(nodes, latencyByHost, expectedPort: expectedPort, now: current));
     }
   }
 
@@ -79,7 +80,7 @@ List<List<ServerNode>> buildAutopilotShortlist({
       if (l != null &&
           l.state == HostLatencyState.reachable &&
           l.isFresh(now: current, expectedPort: expectedPort) &&
-          l.rttMs != null) {
+          (l.rttMs ?? 0) > 0) {
         if (best == null || l.rttMs! < best) best = l.rttMs!;
       }
     }
@@ -131,11 +132,12 @@ List<AutopilotCandidate> rankAutopilotCandidates({
   for (final group in shortlist) {
     if (group.isEmpty) continue;
     final ordered = orderSiblingsByLatency(group, latencyByHost);
+    if (ordered.isEmpty) continue;
     final top = ordered.first;
     final entry = latencyByHost[top.hostname];
-    if (entry != null && entry.state == HostLatencyState.reachable && entry.rttMs != null) {
+    if (entry != null && entry.isFresh() && entry.state == HostLatencyState.reachable && (entry.rttMs ?? 0) > 0) {
       reachable.add(AutopilotCandidate(primary: top, siblings: ordered, latencyMs: entry.rttMs));
-    } else if (entry == null || entry.state != HostLatencyState.unreachable) {
+    } else if (entry == null || !entry.isFresh() || entry.status == ProbeStatus.timeout || entry.state == HostLatencyState.untested || entry.state == HostLatencyState.measuring) {
       unknown.add(AutopilotCandidate(primary: top, siblings: ordered));
     }
   }

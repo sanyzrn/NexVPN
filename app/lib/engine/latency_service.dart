@@ -63,10 +63,13 @@ class HostLatencyEntry {
     if (ts == null || state == HostLatencyState.untested || state == HostLatencyState.measuring) {
       return false;
     }
-    if (expectedPort != null && port != null && port != expectedPort) {
+    if (expectedPort != null && port != expectedPort) {
       return false;
     }
-    return (now ?? DateTime.now()).difference(ts) <= ttl;
+    final age = (now ?? DateTime.now()).difference(ts);
+    final limit = status == ProbeStatus.timeout && ttl > const Duration(seconds: 30)
+        ? const Duration(seconds: 30) : ttl;
+    return !age.isNegative && age <= limit;
   }
 
   HostLatencyEntry markStale() => HostLatencyEntry(
@@ -205,14 +208,17 @@ class PlatformHostLatencyProber implements HostLatencyProber {
     if (corePath == null) return const <HostLatencyEntry>[];
     final results = <HostLatencyEntry>[];
     Process? proc;
+    Timer? cancelTimer;
     try {
       proc = await Process.start(corePath, const <String>['--probe-batch'], runInShell: false);
-      final cancelTimer = Timer.periodic(const Duration(milliseconds: 120), (t) {
-        if (isCancelled?.call() == true) {
-          t.cancel();
-          proc?.kill();
-        }
-      });
+      if (isCancelled != null) {
+        cancelTimer = Timer.periodic(const Duration(milliseconds: 120), (t) {
+          if (isCancelled()) {
+            t.cancel();
+            proc?.kill();
+          }
+        });
+      }
       final linesDone = proc.stdout
           .transform(utf8.decoder)
           .transform(const LineSplitter())
@@ -244,7 +250,6 @@ class PlatformHostLatencyProber implements HostLatencyProber {
       await linesDone.timeout(const Duration(seconds: 90), onTimeout: () {
         proc?.kill();
       });
-      cancelTimer.cancel();
       try {
         await proc.stdin.close();
       } catch (_) {}
@@ -256,6 +261,8 @@ class PlatformHostLatencyProber implements HostLatencyProber {
     } catch (err) {
       _logger?.warn('latency batch error: ${RedactedLogger.redact(err.toString())}');
       proc?.kill();
+    } finally {
+      cancelTimer?.cancel();
     }
     return results;
   }
@@ -295,17 +302,20 @@ class PlatformHostLatencyProber implements HostLatencyProber {
 /// hosts last.
 List<ServerNode> orderSiblingsByLatency(
   List<ServerNode> dcNodes,
-  Map<String, HostLatencyEntry> byHost,
-) {
+  Map<String, HostLatencyEntry> byHost, {
+  int? expectedPort,
+  DateTime? now,
+}) {
+  final at = now ?? DateTime.now();
   final list = dcNodes.where((n) => !n.locked).toList();
   list.sort((a, b) {
     final ea = byHost[a.hostname];
     final eb = byHost[b.hostname];
     int rank(HostLatencyEntry? e) {
-      if (e == null || e.state == HostLatencyState.untested || e.state == HostLatencyState.measuring) {
+      if (e == null || !e.isFresh(now: at, expectedPort: expectedPort) || e.status == ProbeStatus.timeout) {
         return 1;
       }
-      if (e.state == HostLatencyState.reachable) return 0;
+      if (e.state == HostLatencyState.reachable && (e.rttMs ?? 0) > 0) return 0;
       return 2;
     }
 
