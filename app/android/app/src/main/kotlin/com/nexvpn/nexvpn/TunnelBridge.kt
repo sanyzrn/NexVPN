@@ -134,6 +134,10 @@ object TunnelBridge {
         }
     }
 
+    fun traffic(down: Long, up: Long) {
+        if (running) emitEvent(mapOf("event" to "traffic", "down" to down, "up" to up))
+    }
+
     private fun emitEvent(payload: Map<String, Any?>) {
         mainHandler.post {
             try {

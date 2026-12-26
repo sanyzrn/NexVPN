@@ -232,6 +232,11 @@ func (r *Runner) StartWithContext(parentCtx context.Context, configJSON string) 
 	}
 	r.ctx = ctx
 	r.cancel = cancel
+	if ob, ok := instance.Outbound().Outbound("proxy"); ok {
+		if slot, ok := ob.(*proxySlot); ok {
+			activeMeter.Store(&slot.meter)
+		}
+	}
 	r.instance = instance
 	r.spec = spec
 	return nil
@@ -277,6 +282,11 @@ func (r *Runner) stopLocked() error {
 	}
 	if r.instance == nil {
 		return nil
+	}
+	if ob, ok := r.instance.Outbound().Outbound("proxy"); ok {
+		if slot, ok := ob.(*proxySlot); ok {
+			activeMeter.CompareAndSwap(&slot.meter, nil)
+		}
 	}
 	err := r.instance.Close()
 	r.instance = nil

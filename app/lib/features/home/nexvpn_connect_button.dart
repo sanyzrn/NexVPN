@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/services.dart';
 
 import '../../core/domain/connection_state.dart';
@@ -49,6 +50,12 @@ class _NexRibbonConnectButtonState extends State<NexRibbonConnectButton>
   late final AnimationController _joinController;
   bool _hovered = false;
   bool _pressed = false;
+  late final AnimationController _hold = AnimationController(vsync: this, duration: kLongPressTimeout);
+
+  void _release() {
+    _hold.reset();
+    if (_pressed) setState(() => _pressed = false);
+  }
   bool _focused = false;
   DateTime? _lastTapAt;
   TunnelState? _lastTapState;
@@ -91,6 +98,8 @@ class _NexRibbonConnectButtonState extends State<NexRibbonConnectButton>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state != widget.state ||
         oldWidget.isCancelling != widget.isCancelling) {
+      _pressed = false;
+      _hold.reset();
       _syncAnimations();
     }
   }
@@ -147,6 +156,7 @@ class _NexRibbonConnectButtonState extends State<NexRibbonConnectButton>
 
   @override
   void dispose() {
+    _hold.dispose();
     _pulseController.dispose();
     _joinController.dispose();
     super.dispose();
@@ -247,10 +257,17 @@ class _NexRibbonConnectButtonState extends State<NexRibbonConnectButton>
         child: GestureDetector(
           key: const Key('connectButton'),
           behavior: HitTestBehavior.opaque,
-          onTapDown: _isLocked ? null : (_) => setState(() => _pressed = true),
-          onTapUp: _isLocked ? null : (_) => setState(() => _pressed = false),
-          onTapCancel: _isLocked ? null : () => setState(() => _pressed = false),
-          onTap: _isLocked ? null : _handleActivate,
+          onTap: widget.canCancel && !_isLocked ? _handleActivate : null,
+          onLongPressDown: _isLocked || widget.canCancel ? null : (_) {
+            setState(() => _pressed = true);
+            _hold.forward(from: 0);
+          },
+          onLongPressCancel: _release,
+          onLongPress: _isLocked || widget.canCancel ? null : () {
+            if (!_pressed) return;
+            _release();
+            _handleActivate();
+          },
           child: AnimatedScale(
             scale: scale,
             duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 120),
@@ -276,6 +293,15 @@ class _NexRibbonConnectButtonState extends State<NexRibbonConnectButton>
               clipBehavior: Clip.antiAlias,
               child: Stack(
                 children: [
+                  if (_pressed)
+                    Positioned.fill(child: AnimatedBuilder(
+                      animation: _hold,
+                      builder: (context, child) => FractionallySizedBox(
+                        alignment: AlignmentDirectional.centerStart,
+                        widthFactor: _hold.value,
+                        child: ColoredBox(color: titleColor.withValues(alpha: .18)),
+                      ),
+                    )),
                   // Lightweight diagonal ember ribbon sheen swept during active states.
                   if (_isTransitional || _isConnected)
                     Positioned.fill(
@@ -348,7 +374,7 @@ class _NexRibbonConnectButtonState extends State<NexRibbonConnectButton>
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                widget.subtitle,
+                                _isLocked || widget.canCancel ? widget.subtitle : 'Hold to confirm  ·  ${widget.subtitle}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(

@@ -20,6 +20,7 @@ import '../../state/tunnel_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
 import 'connection_controls.dart';
+import 'traffic_chart.dart';
 import 'nexvpn_connect_button.dart';
 
 class ConnectView extends ConsumerStatefulWidget {
@@ -260,6 +261,10 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                   isFirefox: metadata.id == VpnProviderId.firefoxIpProtection,
                   onTap: widget.onOpenServers,
                 ),
+                if (state == TunnelState.connected || state == TunnelState.switching || state == TunnelState.reconnecting) ...[
+                  const SizedBox(height: 8),
+                  const TrafficChart(),
+                ],
                 if (session == null) ...[
                   const SizedBox(height: 8),
                   AppCard(

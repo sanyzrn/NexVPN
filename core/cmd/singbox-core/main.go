@@ -34,6 +34,8 @@ import (
 )
 
 type event struct {
+	Down       int64                     `json:"down,omitempty"`
+	Up         int64                     `json:"up,omitempty"`
 	Event      string                    `json:"event"`
 	State      string                    `json:"state,omitempty"`
 	Code       string                    `json:"code,omitempty"`
@@ -366,6 +368,9 @@ func handleCommandWithPolicy(r *runner.Runner, line string, enforceServicePolicy
 		return false
 	}
 	switch fields[0] {
+	case "traffic":
+		down, up := runner.Traffic()
+		emit(event{Event: "traffic", Down: down, Up: up})
 	case "probe", "probe_diag":
 		target := runner.DefaultProbeTarget
 		timeout := 8 * time.Second

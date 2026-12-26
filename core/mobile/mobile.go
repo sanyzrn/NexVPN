@@ -137,3 +137,13 @@ func ProbeProxy(probeConfig string, targetHost string, timeoutMs int32) *ProbeRe
 		Target:      res.Target,
 	}
 }
+
+func DownloadBytes() int64 {
+	down, _ := runner.Traffic()
+	return down
+}
+
+func UploadBytes() int64 {
+	_, up := runner.Traffic()
+	return up
+}

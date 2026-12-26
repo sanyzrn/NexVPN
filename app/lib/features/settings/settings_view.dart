@@ -12,7 +12,6 @@ import '../../state/settings_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
 import '../../widgets/window_chrome.dart';
-import '../auth/account_panel.dart';
 import '../home/connection_controls.dart';
 import 'update_panel.dart';
 
@@ -52,20 +51,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: c.text),
         ),
         const SizedBox(height: 10),
-        if (session != null) ...[
-          const AppCard(child: AccountPanel()),
-          const SizedBox(height: 8),
-        ] else ...[
-          CompactExpansion(
-            key: ValueKey<int>(widget.expandAccountSignal),
-            icon: Icons.person_outline,
-            title: l.accountSection,
-            subtitle: auth.restoring ? l.restoringSession : l.signedOutLabel,
-            initiallyOpen: true,
-            child: const AccountPanel(),
-          ),
-          const SizedBox(height: 8),
-        ],
         CompactExpansion(
           icon: Icons.tune_rounded,
           title: l.connectionSection,

@@ -367,9 +367,11 @@ void main() {
         ProbeResult(ok: true, status: ProbeStatus.ok, rttMs: 31, target: 'cp.cloudflare.com:443'),
       ]),
     );
+    await tester.tap(find.byKey(const Key('connectButton')));
+    await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('Connected'), findsNothing);
 
-    await tester.tap(find.byKey(const Key('connectButton')));
+    await tester.longPress(find.byKey(const Key('connectButton')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Connected'), findsWidgets);
@@ -509,7 +511,7 @@ void main() {
         ]),
       );
 
-      await tester.tap(find.byKey(const Key('connectButton')));
+      await tester.longPress(find.byKey(const Key('connectButton')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
@@ -582,7 +584,7 @@ void main() {
       );
 
       // Autopilot connects to fastest measured DC (Frankfurt, 95 ms).
-      await tester.tap(find.byKey(const Key('connectButton')));
+      await tester.longPress(find.byKey(const Key('connectButton')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
@@ -684,7 +686,7 @@ void main() {
       engine: engine,
     );
 
-    await tester.tap(find.byKey(const Key('connectButton')));
+    await tester.longPress(find.byKey(const Key('connectButton')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
