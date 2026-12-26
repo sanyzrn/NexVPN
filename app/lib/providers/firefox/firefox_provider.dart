@@ -48,6 +48,18 @@ class FirefoxIpProtectionProvider implements VpnProvider {
   final FirefoxConfigBuilder _builder = FirefoxConfigBuilder();
   final Map<String, _PendingLogin> _pending = <String, _PendingLogin>{};
 
+  // Serializes OAuth refresh and Guardian token issuance across restore,
+  // background refresh, connect, latency and auto-switch callers. FxA refresh
+  // tokens rotate on use, so two concurrent refreshes would race and one
+  // could invalidate the other (and wrongly sign the user out).
+  Future<void> _tokenTail = Future<void>.value();
+
+  Future<T> _withTokenLock<T>(Future<T> Function() action) {
+    final result = _tokenTail.then((_) => action());
+    _tokenTail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   @override
   VpnProviderId get providerId => VpnProviderId.firefoxIpProtection;
 
@@ -70,10 +82,9 @@ class FirefoxIpProtectionProvider implements VpnProvider {
     ServerNode? node,
   }) {
     final nodePort = node?.port ?? 0;
-    if (FirefoxConstants.supportedPorts.contains(nodePort)) {
-      return <int>[nodePort];
-    }
-    return const <int>[FirefoxConstants.defaultPort];
+    if (nodePort == 0) return const <int>[FirefoxConstants.defaultPort];
+    if (FirefoxConstants.supportedPorts.contains(nodePort)) return <int>[nodePort];
+    return const <int>[];
   }
 
   @override
@@ -85,6 +96,7 @@ class FirefoxIpProtectionProvider implements VpnProvider {
     List<String> extraRemoteDomains = const <String>[],
     String? tunAddress,
   }) {
+    _requirePortMatches(node, port);
     final token = credentials.bearerToken;
     if (token == null || token.trim().isEmpty) {
       throw const AppError(AppErrorCode.proxyAuthRequired, detail: 'missing bearer token');
@@ -107,6 +119,7 @@ class FirefoxIpProtectionProvider implements VpnProvider {
     required List<String> siblingHostnames,
     List<String> extraRemoteDomains = const <String>[],
   }) {
+    _requirePortMatches(node, port);
     final token = credentials.bearerToken;
     if (token == null || token.trim().isEmpty) {
       throw const AppError(AppErrorCode.proxyAuthRequired, detail: 'missing bearer token');
@@ -118,6 +131,15 @@ class FirefoxIpProtectionProvider implements VpnProvider {
       siblingHostnames: siblingHostnames,
       extraRemoteDomains: extraRemoteDomains,
     );
+  }
+
+  void _requirePortMatches(ServerNode node, int port) {
+    if (!FirefoxConstants.supportedPorts.contains(port)) {
+      throw AppError(AppErrorCode.coreStartFailed, detail: 'unsupported Firefox port');
+    }
+    if (node.port > 0 && node.port != port) {
+      throw AppError(AppErrorCode.coreStartFailed, detail: 'server port mismatch');
+    }
   }
 
   @override
@@ -218,6 +240,12 @@ class FirefoxIpProtectionProvider implements VpnProvider {
         try {
           await _client.verifyEmailCode(sessionToken: sessionToken, code: code);
         } on FirefoxHttpException catch (emailErr) {
+          if (emailErr.status == 429 ||
+              emailErr.status >= 500 ||
+              emailErr.errno == 110 ||
+              emailErr.errno == 108) {
+            rethrow;
+          }
           final codeRejected = emailErr.status == 400 ||
               emailErr.status == 401 ||
               emailErr.errno == 105 ||
@@ -306,38 +334,30 @@ class FirefoxIpProtectionProvider implements VpnProvider {
   }
 
   @override
-  Future<AuthSession?> restoreSession() async {
-    final cached = await _store.readCachedSession(provider: providerId);
-    if (cached == null) {
-      final hash = await _store.readSessionAuthHash(provider: providerId);
-      if (hash != null) {
-        await _store.clearAll(provider: providerId);
-      }
-      return null;
-    }
-    final refreshed = await _refreshSessionInternal(cached, persist: true);
-    return refreshed;
-  }
+  Future<AuthSession?> restoreSession() => _withTokenLock(() async {
+        // Refuse inconsistent storage rather than silently restoring a
+        // different account's cached metadata.
+        final hash = await _store.readSessionAuthHash(provider: providerId);
+        final cached = await _store.readCachedSession(provider: providerId);
+        if (hash == null || cached == null || cached.sessionAuthHash != hash) {
+          if (hash != null || cached != null) {
+            await _store.clearAll(provider: providerId);
+          }
+          return null;
+        }
+        return _refreshSessionInternal(cached);
+      });
 
   @override
   Future<AuthSession> refreshSession(AuthSession session) =>
-      _refreshSessionInternal(session, persist: false);
+      _withTokenLock(() => _refreshSessionInternal(session));
 
-  Future<AuthSession> _refreshSessionInternal(
-    AuthSession input, {
-    required bool persist,
-  }) async {
+  Future<AuthSession> _refreshSessionInternal(AuthSession input) async {
     if (input.providerId != providerId) {
       throw const AppError(AppErrorCode.sessionInvalid);
     }
     final statusRes = await _loadStatus(input);
-    final built = await _buildSessionFromStatus(statusRes.session, statusRes.status);
-    if (persist) {
-      try {
-        await _store.writeCachedSession(built);
-      } catch (_) {}
-    }
-    return built;
+    return _buildSessionFromStatus(statusRes.session, statusRes.status);
   }
 
   Future<({AuthSession session, GuardianStatus status})> _loadStatus(
@@ -439,11 +459,18 @@ class FirefoxIpProtectionProvider implements VpnProvider {
     try {
       final tokens = await _client.refreshOAuthTokens(refresh);
       final expiresIn = tokens.expiresIn > 0 ? Duration(seconds: tokens.expiresIn) : FirefoxConstants.tokenValidityFallback;
-      return session.copyWith(
+      final updated = session.copyWith(
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken ?? refresh,
         accessTokenExpiresAt: _now().toUtc().add(expiresIn),
       );
+      // FxA rotates refresh tokens. Persist the new pair immediately (only if
+      // this account is still cached) so a later transient failure or app
+      // restart never replays an already-consumed refresh token.
+      try {
+        await _store.updateCachedSession(updated);
+      } catch (_) {}
+      return updated;
     } on FirefoxHttpException catch (err) {
       if (err.status == 400 || err.status == 401 || err.status == 403) {
         throw const AppError(AppErrorCode.sessionInvalid);
@@ -505,6 +532,8 @@ class FirefoxIpProtectionProvider implements VpnProvider {
       }
       // Status verification already succeeded; token issuance is retried on
       // connect so a transient token-endpoint failure does not drop login.
+      // Pick up any OAuth tokens rotated during _loadToken.
+      session = await _preferStoredTokens(session);
       loaded = (session: session, pass: null, quotaExceeded: false);
     } on FirefoxHttpException catch (err) {
       throw mapFirefoxError(err);
@@ -580,7 +609,10 @@ class FirefoxIpProtectionProvider implements VpnProvider {
   }
 
   @override
-  Future<ProxyCredentials> fetchProxyCredentials(AuthSession session) async {
+  Future<ProxyCredentials> fetchProxyCredentials(AuthSession session) =>
+      _withTokenLock(() => _fetchProxyCredentialsLocked(session));
+
+  Future<ProxyCredentials> _fetchProxyCredentialsLocked(AuthSession session) async {
     if (session.providerId != providerId) {
       throw const AppError(AppErrorCode.sessionInvalid);
     }
@@ -594,15 +626,9 @@ class FirefoxIpProtectionProvider implements VpnProvider {
         throw const AppError(AppErrorCode.serverUnavailable);
       }
       final credentials = ProxyCredentials.bearer(pass.token);
-      if (loaded.session.accessToken != session.accessToken ||
-          loaded.session.refreshToken != session.refreshToken) {
-        try {
-          final stored = await _store.readCachedSession(provider: providerId);
-          if (stored?.sessionAuthHash == session.sessionAuthHash) {
-            await _store.writeCachedSession(loaded.session);
-          }
-        } catch (_) {}
-      }
+      try {
+        await _store.updateCachedSession(loaded.session);
+      } catch (_) {}
       await _store.writeProxyCredentials(
         credentials,
         forSession: session.sessionAuthHash,

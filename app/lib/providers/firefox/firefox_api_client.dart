@@ -36,6 +36,8 @@ class FirefoxApiClient {
         _guardianBase = guardianBase ?? FirefoxConstants.guardianBase,
         _serverListUrl = serverListUrl ?? FirefoxConstants.serverListUrl;
 
+  static const int _maxResponseChars = 2 * 1024 * 1024;
+
   final Dio _dio;
   final RedactedLogger? _logger;
   final DateTime Function() _now;
@@ -292,7 +294,7 @@ class FirefoxApiClient {
       ...?extraHeaders,
     };
     try {
-      return await _dio.request<dynamic>(
+      final response = await _dio.request<dynamic>(
         uri.toString(),
         data: bodyString,
         options: Options(
@@ -303,6 +305,11 @@ class FirefoxApiClient {
           validateStatus: (status) => status != null && status < 600,
         ),
       );
+      final data = response.data;
+      if (data is String && data.length > _maxResponseChars) {
+        throw const AppError(AppErrorCode.serverUnavailable);
+      }
+      return response;
     } on DioException catch (err) {
       switch (err.type) {
         case DioExceptionType.connectionTimeout:

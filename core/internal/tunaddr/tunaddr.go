@@ -214,6 +214,24 @@ func Select(preferred string, occupied []netip.Prefix, excluded []netip.Prefix) 
 		return sel, nil
 	}
 
+	// 5. IANA documentation ranges (TEST-NET-1/2/3). Other VPNs, WSL,
+	// Hyper-V and corporate networks often install broad RFC 1918/CGNAT
+	// routes (10/8, 172.16/12, 192.168/16, 100.64/10) that cover every
+	// private candidate. These non-global ranges are outside those broad
+	// routes, the 198.18.0.0/15 fake-IP range, and link-local/loopback,
+	// so a /30 here cannot steal traffic from another VPN or LAN route.
+	for _, block := range []struct{ first, second, third byte }{
+		{192, 0, 2},
+		{198, 51, 100},
+		{203, 0, 113},
+	} {
+		if cand, ok := searchThird(block.first, block.second, int(block.third), int(block.third)); ok {
+			sel.Selected = cand.String()
+			sel.Replaced = cand.String() != preferred
+			return sel, nil
+		}
+	}
+
 	return Selection{}, errors.New("no collision-free IPv4 /30 TUN subnet available")
 }
 

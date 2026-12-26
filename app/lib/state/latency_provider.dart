@@ -165,15 +165,31 @@ class LatencyNotifier extends Notifier<LatencyState> {
     final excludeTunIp = ref.read(tunnelProvider).tunAddress;
     final targets = <({String host, int port, List<int> ports})>[];
     for (final group in unlockedByDc.values) {
-      final representative = group.first;
-      final nodePorts = provider.candidatePorts(portMode: portMode, node: representative);
-      if (nodePorts.isEmpty) continue;
-      final primaryPort = nodePorts.first;
-      final ordered = orderSiblingsByLatency(group, state.byHost, expectedPort: primaryPort);
-      final host = ordered.first.hostname;
-      final existing = state.byHost[host];
-      if (!force && existing != null && existing.isFresh(expectedPort: primaryPort)) continue;
-      targets.add((host: host, port: primaryPort, ports: nodePorts));
+      // Group each datacenter by node port, then pick one representative per
+      // port. Mixed-port server lists must never probe a 443 node on 2499 or
+      // skip a port because another port's node looked faster.
+      final byNodePort = <int, List<ServerNode>>{};
+      for (final node in group) {
+        final nodePorts = provider.candidatePorts(portMode: portMode, node: node);
+        if (nodePorts.isEmpty) continue;
+        byNodePort.putIfAbsent(nodePorts.first, () => <ServerNode>[]).add(node);
+      }
+      for (final portEntry in byNodePort.entries) {
+        final primaryPort = portEntry.key;
+        final ordered = orderSiblingsByLatency(
+          portEntry.value,
+          state.byHost,
+          expectedPort: primaryPort,
+        );
+        if (ordered.isEmpty) continue;
+        final representative = ordered.first;
+        final nodePorts = provider.candidatePorts(portMode: portMode, node: representative);
+        if (nodePorts.isEmpty || !nodePorts.contains(primaryPort)) continue;
+        final host = representative.hostname;
+        final existing = state.byHost[host];
+        if (!force && existing != null && existing.isFresh(expectedPort: primaryPort)) continue;
+        targets.add((host: host, port: primaryPort, ports: nodePorts));
+      }
     }
     if (targets.isEmpty) return;
 
@@ -181,11 +197,20 @@ class LatencyNotifier extends Notifier<LatencyState> {
     ProxyCredentials? creds;
     final store = ref.read(credentialStoreProvider);
     try {
-      creds = await store.readProxyCredentials(provider: session.providerId) ??
-          await provider.fetchProxyCredentials(session);
+      final cached = await store.readProxyCredentials(provider: session.providerId);
+      if (cached != null && proxyCredentialsUsable(cached)) {
+        creds = cached;
+      } else {
+        try {
+          creds = await provider.fetchProxyCredentials(session);
+        } catch (_) {
+          creds = cached;
+        }
+      }
     } catch (_) {
       return;
     }
+    if (creds == null) return;
     if (_disposed || gen != _sweepGen) return;
 
     final nextMap = Map<String, HostLatencyEntry>.from(state.byHost);
@@ -205,6 +230,7 @@ class LatencyNotifier extends Notifier<LatencyState> {
 
     final prober = ref.read(latencyProberProvider);
     var done = 0;
+    final authHostsByPort = <int, List<String>>{};
     try {
       final byPort = <int, List<({String host, int port, List<int> ports})>>{};
       for (final target in targets) {
@@ -214,13 +240,11 @@ class LatencyNotifier extends Notifier<LatencyState> {
         if (_disposed || gen != _sweepGen) break;
         final port = entry.key;
         final group = entry.value;
-        final retryAltHosts = <String>[];
-        int? altPort;
-        for (final target in group) {
-          if (target.ports.length > 1) {
-            altPort ??= target.ports[1];
-          }
-        }
+        final retryAltHostsByPort = <int, List<String>>{};
+        final altPortByHost = <String, int>{
+          for (final target in group)
+            if (target.ports.length > 1) target.host: target.ports[1],
+        };
         await prober.probeHosts(
           hosts: group.map((t) => t.host).toList(growable: false),
           credentials: creds,
@@ -231,11 +255,15 @@ class LatencyNotifier extends Notifier<LatencyState> {
           isCancelled: () => _disposed || gen != _sweepGen,
           onResult: (latency) {
             if (_disposed || gen != _sweepGen) return;
+            if (latency.state == HostLatencyState.authError) {
+              authHostsByPort.putIfAbsent(port, () => <String>[]).add(latency.host);
+            }
+            final altPort = altPortByHost[latency.host];
             if (altPort != null &&
                 latency.state == HostLatencyState.unreachable &&
                 latency.status != ProbeStatus.dnsError &&
                 latency.status != ProbeStatus.tlsError) {
-              retryAltHosts.add(latency.host);
+              retryAltHostsByPort.putIfAbsent(altPort, () => <String>[]).add(latency.host);
             }
             done++;
             final updated = Map<String, HostLatencyEntry>.from(state.byHost)
@@ -248,12 +276,14 @@ class LatencyNotifier extends Notifier<LatencyState> {
           },
         );
         // In Windscribe Auto mode, re-check non-DNS/TLS failures on the
-        // alternate verified port (9443/443). Firefox uses its server list port.
-        if (altPort != null && retryAltHosts.isNotEmpty && !_disposed && gen == _sweepGen) {
+        // alternate verified port (9443/443). Each host is retried only on its
+        // own alternate port; Firefox uses each server's list port.
+        for (final retry in retryAltHostsByPort.entries) {
+          if (_disposed || gen != _sweepGen) break;
           await prober.probeHosts(
-            hosts: retryAltHosts,
+            hosts: retry.value,
             credentials: creds,
-            port: altPort,
+            port: retry.key,
             timeoutMs: 4500,
             concurrency: 6,
             excludeTunIp: excludeTunIp,
@@ -268,6 +298,36 @@ class LatencyNotifier extends Notifier<LatencyState> {
             },
           );
         }
+      }
+      // If every credential probe on a port hit 407 (for example an expired
+      // Firefox ProxyPass JWT), refresh credentials once and re-probe those
+      // hosts on their original ports.
+      if (authHostsByPort.isNotEmpty && !_disposed && gen == _sweepGen) {
+        try {
+          final fresh = await provider.fetchProxyCredentials(session);
+          if (!_disposed && gen == _sweepGen) {
+            for (final retry in authHostsByPort.entries) {
+              await prober.probeHosts(
+                hosts: retry.value,
+                credentials: fresh,
+                port: retry.key,
+                timeoutMs: 4500,
+                concurrency: 6,
+                excludeTunIp: excludeTunIp,
+                isCancelled: () => _disposed || gen != _sweepGen,
+                onResult: (latency) {
+                  if (_disposed || gen != _sweepGen) return;
+                  if (latency.state == HostLatencyState.reachable || latency.state == HostLatencyState.unreachable) {
+                    final updated = Map<String, HostLatencyEntry>.from(state.byHost)
+                      ..[latency.host] = latency;
+                    state = state.copyWith(byHost: updated);
+                  }
+                },
+              );
+              if (_disposed || gen != _sweepGen) break;
+            }
+          }
+        } catch (_) {}
       }
     } finally {
       if (!_disposed && gen == _sweepGen) {

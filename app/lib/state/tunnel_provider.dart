@@ -9,6 +9,7 @@ import '../core/domain/provider_metadata.dart';
 import '../core/domain/server_node.dart';
 import '../core/domain/tunnel_engine.dart';
 import '../core/domain/vpn_provider.dart';
+import '../core/storage/secure_credential_store.dart';
 import '../engine/android_tunnel_engine.dart';
 import '../engine/autopilot.dart';
 import '../engine/latency_service.dart';
@@ -412,6 +413,55 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     return controller.snapshot;
   }
 
+  List<int> _portsForNode(ServerNode node) => controller.candidatePortsFor(node);
+
+  /// Returns cached proxy credentials only while they are still usable. A
+  /// stale Firefox bearer JWT triggers one provider fetch instead of probing
+  /// with a dead token.
+  Future<ProxyCredentials> _probeCredentials({
+    required AuthSession session,
+    required VpnProvider provider,
+    required CredentialStore store,
+  }) async {
+    final cached = await store.readProxyCredentials(provider: session.providerId);
+    if (cached != null && proxyCredentialsUsable(cached)) return cached;
+    return provider.fetchProxyCredentials(session);
+  }
+
+  /// Probes each node on its own candidate port, grouping hostnames by port so
+  /// mixed-port server lists never send a 443-only node to port 2499 (or the
+  /// reverse). Results are returned as one flat list keyed by host and port.
+  Future<List<HostLatencyEntry>> _probePortJobs({
+    required List<({ServerNode node, int port})> jobs,
+    required ProxyCredentials credentials,
+    required bool Function() cancelled,
+    String? excludeTunIp,
+  }) async {
+    if (jobs.isEmpty) return const <HostLatencyEntry>[];
+    final byPort = <int, List<String>>{};
+    for (final job in jobs) {
+      final hosts = byPort.putIfAbsent(job.port, () => <String>[]);
+      if (!hosts.contains(job.node.hostname)) hosts.add(job.node.hostname);
+    }
+    final prober = ref.read(latencyProberProvider);
+    final out = <HostLatencyEntry>[];
+    for (final entry in byPort.entries) {
+      if (cancelled()) break;
+      final results = await prober.probeHosts(
+        hosts: entry.value,
+        credentials: credentials,
+        port: entry.key,
+        timeoutMs: 4500,
+        concurrency: 6,
+        excludeTunIp: excludeTunIp,
+        isCancelled: cancelled,
+      );
+      if (cancelled()) break;
+      out.addAll(results);
+    }
+    return out;
+  }
+
   Future<List<ServerCandidate>> _findHealthyReplacements({
     required AuthSession session,
     required int excludeDcId,
@@ -433,71 +483,143 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       apiBestDcId: ref.read(serverCacheProvider).readCachedBestDcId(session: session),
       excludeDcIds: {excludeDcId},
       dcCooldowns: cooldowns,
-      expectedPort: ports.first,
+      portsForNode: _portsForNode,
       maxCandidates: 24,
     );
     if (shortlist.isEmpty) return [];
     final store = ref.read(credentialStoreProvider);
     final provider = ref.read(vpnProviderProvider);
-    final prober = ref.read(latencyProberProvider);
     final logger = ref.read(loggerProvider);
     late ProxyCredentials creds;
     try {
-      creds = await store.readProxyCredentials(provider: session.providerId) ??
-          await provider.fetchProxyCredentials(session);
+      creds = await _probeCredentials(session: session, provider: provider, store: store);
     } on AppError catch (err) {
       if (!cancelled() && (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended)) {
         unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
       }
       return [];
     }
+    if (cancelled()) return [];
     // Rotate the starting DC and sibling. Each search does at most three
-    // waves of six. Only positive results from this search can authorize a switch.
+    // waves of six. Only positive results from this search can authorize a
+    // switch. Every node is probed on one of its own candidate ports.
     final wave = _wave++;
     final offset = (wave * 6) % shortlist.length;
     final groups = [...shortlist.skip(offset), ...shortlist.take(offset)];
     final hits = <String, HostLatencyEntry>{};
-    Future<List<String>> check(List<String> hosts, int port) async {
-      if (cancelled() || hosts.isEmpty) return [];
+
+    ({ServerNode node, int port})? jobFor(List<ServerNode> group, int index) {
+      if (group.isEmpty) return null;
+      final node = group[index % group.length];
+      final nodePorts = _portsForNode(node);
+      if (nodePorts.isEmpty) {
+        if (ports.isEmpty) return null;
+        return (node: node, port: ports.first);
+      }
+      return (node: node, port: nodePorts.first);
+    }
+
+    List<({ServerNode node, int port})> uniqueJobs(Iterable<({ServerNode node, int port})?> raw) {
+      final result = <({ServerNode node, int port})>[];
+      final seen = <String>{};
+      for (final job in raw) {
+        if (job == null) continue;
+        final key = '${job.node.hostname}:${job.port}';
+        if (seen.add(key)) result.add(job);
+      }
+      return result;
+    }
+
+    Future<void> runBatch(
+      List<({ServerNode node, int port})> jobs, {
+      bool allowAltPorts = false,
+      bool retryAuth = true,
+    }) async {
+      if (cancelled() || jobs.isEmpty) return;
       final start = watch.elapsedMilliseconds;
-      final results = await prober.probeHosts(
-        hosts: hosts, credentials: creds, port: port, timeoutMs: 4500,
-        concurrency: 6, excludeTunIp: excludeTunIp, isCancelled: cancelled);
-      if (cancelled()) return [];
-      final valid = results.where((e) => hosts.contains(e.host) &&
-          e.isFresh(expectedPort: port)).toList();
+      var measured = await _probePortJobs(
+        jobs: jobs,
+        credentials: creds,
+        cancelled: cancelled,
+        excludeTunIp: excludeTunIp,
+      );
+      if (cancelled()) return;
+      if (retryAuth &&
+          measured.isNotEmpty &&
+          measured.every((e) => e.state == HostLatencyState.authError)) {
+        logger.warn('replacement probe returned 407; refreshing credentials once');
+        try {
+          creds = await provider.fetchProxyCredentials(session);
+        } on AppError catch (err) {
+          if (!cancelled() &&
+              (isSessionFatal(err.code) || err.code == AppErrorCode.accountSuspended)) {
+            unawaited(ref.read(authProvider.notifier).handleFatalSessionError(err));
+          }
+          return;
+        }
+        if (cancelled()) return;
+        measured = await _probePortJobs(
+          jobs: jobs,
+          credentials: creds,
+          cancelled: cancelled,
+          excludeTunIp: excludeTunIp,
+        );
+        if (cancelled()) return;
+      }
+      final jobPorts = <String, Set<int>>{};
+      for (final job in jobs) {
+        jobPorts.putIfAbsent(job.node.hostname, () => <int>{}).add(job.port);
+      }
+      final valid = measured.where((e) {
+        final portsForHost = jobPorts[e.host];
+        if (portsForHost == null) return false;
+        if (e.port != null && !portsForHost.contains(e.port)) return false;
+        return e.isFresh();
+      }).toList();
       ref.read(latencyProvider.notifier).recordEntries(valid);
       for (final e in valid) {
         if (e.state == HostLatencyState.reachable && (e.rttMs ?? 0) > 0) hits[e.host] = e;
       }
-      final counts = <String,int>{};
+      final counts = <String, int>{};
       for (final e in valid) {
         counts.update(e.status?.name ?? e.state.name, (n) => n + 1, ifAbsent: () => 1);
       }
-      logger.info('replacement port=$port tested=${hosts.length} results=$counts ms=${watch.elapsedMilliseconds-start}');
-      return valid.where((e) => e.state == HostLatencyState.unreachable &&
-          e.status != ProbeStatus.dnsError && e.status != ProbeStatus.tlsError &&
-          e.status != ProbeStatus.proxyAuthRequired)
-          .map((e) => e.host).toList();
+      logger.info('replacement ports=${jobPorts.values.expand((p) => p).toSet().join(",")} '
+          'tested=${jobs.length} results=$counts ms=${watch.elapsedMilliseconds - start}');
+      if (!allowAltPorts || hits.isNotEmpty) return;
+      final retryJobs = uniqueJobs([
+        for (final job in jobs)
+          for (final alt in _portsForNode(job.node).where((p) => p != job.port).take(1))
+            (node: job.node, port: alt),
+      ]);
+      if (retryJobs.isEmpty) return;
+      await runBatch(retryJobs, allowAltPorts: false, retryAuth: false);
     }
-    final first = groups.take(6).map((g) => g[wave % g.length].hostname).toList();
-    final retry = await check(first, ports.first);
-    if (hits.isEmpty && ports.length > 1) await check(retry, ports.last);
-    if (hits.isEmpty) {
-      final extra = <String>[
-        for (final g in groups.skip(6)) g.first.hostname,
-        for (final g in groups.take(6)) if (g.length > 1) g[(wave + 1) % g.length].hostname,
-      ];
-      await check(extra.take(6).toList(), ports.first);
+
+    final first = uniqueJobs([
+      for (final g in groups.take(6)) jobFor(g, wave),
+    ]);
+    await runBatch(first, allowAltPorts: true);
+    if (hits.isEmpty && !cancelled()) {
+      final extra = uniqueJobs([
+        for (final g in groups.skip(6).take(6)) jobFor(g, 0),
+        for (final g in groups.take(6)) if (g.length > 1) jobFor(g, wave + 1),
+      ]).take(6).toList();
+      await runBatch(extra, allowAltPorts: true);
     }
     if (cancelled()) return [];
     final current = ref.read(serversStateProvider).nodes;
-    final ranked = rankAutopilotCandidates(shortlist: groups, latencyByHost: hits);
+    final ranked = rankAutopilotCandidates(
+      shortlist: groups,
+      latencyByHost: hits,
+      portsForNode: _portsForNode,
+    );
     return [
       for (final c in ranked)
         if (hits.containsKey(c.primary.hostname) && current.any((n) => !n.locked &&
-            n.dcId == c.primary.dcId && n.hostname == c.primary.hostname))
-          (node: c.primary, siblings: <ServerNode>[]),
+            n.dcId == c.primary.dcId && n.hostname == c.primary.hostname &&
+            n.port == c.primary.port))
+          (node: c.primary, siblings: c.siblings),
     ].take(3).toList();
   }
 
@@ -511,7 +633,8 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     final session = ref.read(authProvider).session;
     if (session == null || node.locked) return;
     final allowed = ref.read(serversStateProvider).nodes.where((n) => !n.locked);
-    bool permitted(ServerNode n) => allowed.any((a) => a.dcId == n.dcId && a.hostname == n.hostname);
+    bool permitted(ServerNode n) =>
+        allowed.any((a) => a.dcId == n.dcId && a.hostname == n.hostname && a.port == n.port);
     if (!permitted(node)) return;
     await controller.connect(
       session: session,
@@ -559,82 +682,108 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     }
 
     if (cancelled()) return false;
-    final ports = controller.candidatePorts;
-    final existingLatency = <String,HostLatencyEntry>{
+    final existingLatency = <String, HostLatencyEntry>{
       for (final e in ref.read(latencyProvider).byHost.entries)
-        if (e.value.isFresh() && ports.contains(e.value.port)) e.key: e.value,
+        if (e.value.isFresh()) e.key: e.value,
     };
-    final primaryPort = ports.first;
     final shortlist = buildAutopilotShortlist(
       servers: servers,
       latencyByHost: existingLatency,
       apiBestDcId: apiBestDcId,
       lastConnectedDcId: cache.readLastConnectedDcId(session: session),
-      expectedPort: primaryPort,
+      portsForNode: _portsForNode,
       maxCandidates: 6,
     );
     if (shortlist.isEmpty) return false;
 
-    // Probe unmeasured/stale shortlist representatives in parallel (zero TUN).
-    final toProbe = <String>[];
+    // Pick one representative per datacenter and port, then probe each one on
+    // its own port. This supports mixed 443/2499 server lists without sending
+    // a 443-only host to 2499 or a 2499 host to 443.
+    final initialJobs = <({ServerNode node, int port})>[];
+    final seenJobKeys = <String>{};
     for (final group in shortlist) {
-      final host = group.first.hostname;
-      if (!(existingLatency[host]?.isFresh(expectedPort: primaryPort) ?? false)) {
-        toProbe.add(host);
+      final seenPorts = <int>{};
+      for (final node in group) {
+        final nodePorts = _portsForNode(node);
+        if (nodePorts.isEmpty) continue;
+        final primaryPort = nodePorts.first;
+        if (!seenPorts.add(primaryPort)) continue;
+        final key = '${node.hostname}:$primaryPort';
+        if (seenJobKeys.add(key)) {
+          initialJobs.add((node: node, port: primaryPort));
+        }
       }
     }
+    final toProbe = initialJobs
+        .where((job) =>
+            !(existingLatency[job.node.hostname]?.isFresh(expectedPort: job.port) ?? false))
+        .toList(growable: false);
+    final probedPorts = <String, Set<int>>{};
+    void addProbedPorts(Iterable<({ServerNode node, int port})> jobs) {
+      for (final job in jobs) {
+        probedPorts.putIfAbsent(job.node.hostname, () => <int>{}).add(job.port);
+      }
+    }
+    addProbedPorts(toProbe);
     Map<String, HostLatencyEntry> mergedLatency = existingLatency;
     if (toProbe.isNotEmpty) {
       try {
-        var creds = await store.readProxyCredentials(provider: session.providerId) ??
-            await provider.fetchProxyCredentials(session);
+        var creds = await _probeCredentials(session: session, provider: provider, store: store);
         if (cancelled()) return false;
-        logger.info('autopilot probing ${toProbe.length} candidate location(s) on port $primaryPort');
-        var measured = await ref.read(latencyProberProvider).probeHosts(
-              hosts: toProbe,
-              credentials: creds,
-              port: primaryPort,
-              timeoutMs: 4500,
-              isCancelled: cancelled,
-              concurrency: 6,
-              excludeTunIp: state.tunAddress,
-            );
+        logger.info('autopilot probing ${toProbe.length} candidate(s) on '
+            'ports ${toProbe.map((j) => j.port).toSet().join(",")}');
+        var measured = await _probePortJobs(
+          jobs: toProbe,
+          credentials: creds,
+          cancelled: cancelled,
+          excludeTunIp: state.tunAddress,
+        );
         if (cancelled()) return false;
         if (measured.isNotEmpty && measured.every((e) => e.state == HostLatencyState.authError)) {
           logger.warn('autopilot probe returned 407; refreshing credentials once');
           creds = await provider.fetchProxyCredentials(session);
           if (cancelled()) return false;
-          measured = await ref.read(latencyProberProvider).probeHosts(
-                hosts: toProbe,
-                credentials: creds,
-                port: primaryPort,
-                timeoutMs: 4500,
-                isCancelled: cancelled,
-                concurrency: 6,
-                excludeTunIp: state.tunAddress,
-              );
+          measured = await _probePortJobs(
+            jobs: toProbe,
+            credentials: creds,
+            cancelled: cancelled,
+            excludeTunIp: state.tunAddress,
+          );
+          if (cancelled()) return false;
         }
-        if (ports.length > 1 &&
-            measured.isNotEmpty &&
+        HostLatencyEntry? resultForJob(({ServerNode node, int port}) job) {
+          for (final e in measured) {
+            if (e.host == job.node.hostname && (e.port == null || e.port == job.port)) return e;
+          }
+          return null;
+        }
+        if (measured.isNotEmpty &&
             !measured.any((e) => e.state == HostLatencyState.reachable)) {
-          final retryHosts = measured
-              .where((e) =>
-                  e.state == HostLatencyState.unreachable &&
-                  e.status != ProbeStatus.dnsError && e.status != ProbeStatus.tlsError &&
-                  e.status != ProbeStatus.proxyAuthRequired)
-              .map((e) => e.host)
-              .toList(growable: false);
-          if (retryHosts.isNotEmpty) {
-            logger.info('autopilot retrying ${retryHosts.length} location(s) on port ${ports[1]}');
-            final altMeasured = await ref.read(latencyProberProvider).probeHosts(
-                  hosts: retryHosts,
-                  credentials: creds,
-                  port: ports[1],
-                  timeoutMs: 4500,
-                  isCancelled: cancelled,
-                  concurrency: 6,
-                  excludeTunIp: state.tunAddress,
-                );
+          final retryJobs = <({ServerNode node, int port})>[];
+          for (final job in toProbe) {
+            final e = resultForJob(job);
+            if (e == null ||
+                e.state != HostLatencyState.unreachable ||
+                e.status == ProbeStatus.dnsError ||
+                e.status == ProbeStatus.tlsError ||
+                e.status == ProbeStatus.proxyAuthRequired) {
+              continue;
+            }
+            final altPorts = _portsForNode(job.node).where((p) => p != job.port);
+            if (altPorts.isNotEmpty) {
+              retryJobs.add((node: job.node, port: altPorts.first));
+            }
+          }
+          if (retryJobs.isNotEmpty) {
+            addProbedPorts(retryJobs);
+            logger.info('autopilot retrying ${retryJobs.length} candidate(s) on '
+                'alternate ports ${retryJobs.map((j) => j.port).toSet().join(",")}');
+            final altMeasured = await _probePortJobs(
+              jobs: retryJobs,
+              credentials: creds,
+              cancelled: cancelled,
+              excludeTunIp: state.tunAddress,
+            );
             if (altMeasured.isNotEmpty) {
               measured = <HostLatencyEntry>[...measured, ...altMeasured];
             }
@@ -642,10 +791,16 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
         }
         if (cancelled()) return false;
         if (measured.isNotEmpty) {
-          ref.read(latencyProvider.notifier).recordEntries(measured);
+          final valid = measured.where((e) {
+            final portsForHost = probedPorts[e.host];
+            if (portsForHost == null) return false;
+            if (e.port != null && !portsForHost.contains(e.port)) return false;
+            return e.isFresh();
+          }).toList(growable: false);
+          ref.read(latencyProvider.notifier).recordEntries(valid);
           mergedLatency = <String, HostLatencyEntry>{
             ...existingLatency,
-            for (final e in measured) e.host: e,
+            for (final e in valid) e.host: e,
           };
         }
       } on AppError catch (err) {
@@ -660,6 +815,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     final ranked = rankAutopilotCandidates(
       shortlist: shortlist,
       latencyByHost: mergedLatency,
+      portsForNode: _portsForNode,
     );
     if (cancelled()) return false;
     if (ranked.isEmpty) {

@@ -15,6 +15,11 @@ abstract class CredentialStore {
   Future<void> writeSessionAuthHash(String value, {VpnProviderId provider = VpnProviderId.windscribe});
   Future<AuthSession?> readCachedSession({VpnProviderId provider = VpnProviderId.windscribe});
   Future<void> writeCachedSession(AuthSession session);
+
+  /// Updates cached metadata only when [session]'s account is still the one
+  /// stored for its provider. Used for OAuth refresh-token rotation so a late
+  /// response can never resurrect a signed-out or replaced account.
+  Future<bool> updateCachedSession(AuthSession session);
   Future<ProxyCredentials?> readProxyCredentials({VpnProviderId provider = VpnProviderId.windscribe});
   Future<void> writeProxyCredentials(
     ProxyCredentials credentials, {
@@ -97,6 +102,15 @@ class SecureCredentialStore implements CredentialStore {
   });
 
   @override
+  Future<bool> updateCachedSession(AuthSession session) => _serial(() async {
+    final keys = _keys(session.providerId);
+    final current = await _storage.read(key: keys.session);
+    if (current == null || current != session.sessionAuthHash) return false;
+    await _storage.write(key: keys.sessionMeta, value: jsonEncode(session.toJson()));
+    return true;
+  });
+
+  @override
   Future<ProxyCredentials?> readProxyCredentials({
     VpnProviderId provider = VpnProviderId.windscribe,
   }) => _serial(() async {
@@ -172,6 +186,14 @@ class InMemoryCredentialStore implements CredentialStore {
     }
     _sessionAuthHashes[provider] = session.sessionAuthHash;
     _cachedSessions[provider] = session;
+  }
+
+  @override
+  Future<bool> updateCachedSession(AuthSession session) async {
+    final provider = session.providerId;
+    if (_sessionAuthHashes[provider] != session.sessionAuthHash) return false;
+    _cachedSessions[provider] = session;
+    return true;
   }
 
   @override

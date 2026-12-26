@@ -74,6 +74,48 @@ func TestSelectAvoidsEntire172Block(t *testing.T) {
 	}
 }
 
+func TestSelectFallsBackToDocumentationRangesWhenPrivateRoutesCoverAllPools(t *testing.T) {
+	// Simulates a host running another VPN plus broad corporate/WSL routes
+	// that cover all RFC 1918, CGNAT and fake-IP candidate pools.
+	occupied := []netip.Prefix{
+		mustPrefix("10.0.0.0/8"),
+		mustPrefix("100.64.0.0/10"),
+		mustPrefix("172.16.0.0/12"),
+		mustPrefix("192.168.0.0/16"),
+		mustPrefix("198.18.0.0/15"),
+		mustPrefix("169.254.0.0/16"),
+		mustPrefix("0.0.0.0/0"),
+		mustPrefix("0.0.0.0/1"),
+		mustPrefix("128.0.0.0/1"),
+	}
+	sel, err := Select(DefaultPreferred, occupied, nil)
+	if err != nil {
+		t.Fatalf("expected documentation-range fallback, got error: %v", err)
+	}
+	if !sel.Replaced {
+		t.Fatalf("expected preferred to be replaced, got %+v", sel)
+	}
+	chosen := mustPrefix(sel.Selected).Masked()
+	safe := false
+	for _, doc := range []netip.Prefix{
+		mustPrefix("192.0.2.0/24"),
+		mustPrefix("198.51.100.0/24"),
+		mustPrefix("203.0.113.0/24"),
+	} {
+		if doc.Contains(chosen.Addr()) {
+			safe = true
+		}
+	}
+	if !safe {
+		t.Fatalf("expected selected %s in an IANA documentation range, got %s", sel.Selected, chosen)
+	}
+	for _, occ := range occupied {
+		if isRelevantConflict(occ) && occ.Masked().Overlaps(chosen) {
+			t.Fatalf("selected %s overlaps occupied %s", chosen, occ)
+		}
+	}
+}
+
 func TestRewriteTunConfigPreservesNonTunFields(t *testing.T) {
 	cfg := `{"inbounds":[{"type":"tun","tag":"tun-in","address":["172.19.0.1/30"],"mtu":1400}],"outbounds":[{"type":"direct","tag":"direct"}]}`
 	occupied := []netip.Prefix{mustPrefix("172.19.0.0/20")}

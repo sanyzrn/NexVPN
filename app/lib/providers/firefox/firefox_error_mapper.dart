@@ -32,17 +32,18 @@ AppError mapFirefoxError(
   if (error is! FirefoxHttpException) {
     return const AppError(AppErrorCode.network);
   }
-  if (twoFactorStep || error.twoFactorRejected) {
-    if (error.status == 429) return const AppError(AppErrorCode.rateLimited);
-    if (error.status >= 500) return const AppError(AppErrorCode.serverUnavailable);
-    return const AppError(AppErrorCode.twoFactorInvalid);
-  }
   if (error.status == 429) return const AppError(AppErrorCode.rateLimited);
   if (error.status == 406) return const AppError(AppErrorCode.ipBlocked);
   if (error.errno == 125) return const AppError(AppErrorCode.ipBlocked);
   if (error.errno == 123) return const AppError(AppErrorCode.accountSuspended);
   if (error.errno == 110 || error.errno == 108) {
     return const AppError(AppErrorCode.sessionInvalid);
+  }
+  if (twoFactorStep || error.twoFactorRejected) {
+    if (error.status >= 500) return const AppError(AppErrorCode.serverUnavailable);
+    if (error.status == 400 || error.status == 401 || error.twoFactorRejected) {
+      return const AppError(AppErrorCode.twoFactorInvalid);
+    }
   }
   if (credentialStep && (error.status == 400 || error.status == 401 || error.status == 403)) {
     return const AppError(AppErrorCode.invalidCredentials);

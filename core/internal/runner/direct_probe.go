@@ -51,6 +51,21 @@ type HostLatencyResult struct {
 	Error       string `json:"error,omitempty"`
 }
 
+// isValidBearerToken rejects empty, oversized, or control/whitespace-bearing
+// tokens before they are written into a raw CONNECT request, preventing header
+// injection in the zero-TUN probe path.
+func isValidBearerToken(token string) bool {
+	if token == "" || len(token) > 8192 {
+		return false
+	}
+	for _, r := range token {
+		if r <= 0x20 || r >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // ProbeHostLatency connects directly to a Windscribe HTTPS CONNECT proxy with
 // strict TLS validation, measures tunnel establishment separately from warm
 // HTTP HEAD round-trip latency, and caches the real resolved IPv4 in memory.
@@ -87,6 +102,13 @@ func probeHostLatencyWithBypass(
 		port = 443
 	}
 	res.Port = port
+	bearerToken = strings.TrimSpace(bearerToken)
+	if bearerToken != "" && !isValidBearerToken(bearerToken) {
+		res.Phase = "proxy_auth"
+		res.Status = ProbeConnectFailed
+		res.Error = "invalid bearer token"
+		return res
+	}
 	if timeout <= 0 {
 		timeout = 3500 * time.Millisecond
 	}
@@ -184,7 +206,7 @@ func probeHostLatencyWithBypass(
 	switch {
 	case bearerToken != "":
 		reqBuf.WriteString("Proxy-Authorization: Bearer ")
-		reqBuf.WriteString(strings.TrimSpace(bearerToken))
+		reqBuf.WriteString(bearerToken)
 		reqBuf.WriteString("\r\n")
 	case username != "":
 		token := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))

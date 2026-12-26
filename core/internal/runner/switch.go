@@ -92,12 +92,17 @@ func (s *proxySlot) prepare(members []option.Outbound) (*pool, error) {
 		if h.TLS == nil || !h.TLS.Enabled || h.TLS.Insecure || h.TLS.ServerName == "" || !isAllowedHTTPProxyPort(int(h.ServerPort)) || h.Detour != "" {
 			return nil, errors.New("invalid HTTPS proxy")
 		}
+		hasBearer := false
 		if headers := h.Headers.Build(); headers != nil {
 			for key, values := range headers {
-				if !strings.EqualFold(key, "Proxy-Authorization") || len(values) != 1 || !isAllowedBearerHeaderValue(values[0]) || h.Username != "" {
+				if !strings.EqualFold(key, "Proxy-Authorization") || len(values) != 1 || !isAllowedBearerHeaderValue(values[0]) || h.Username != "" || h.Password != "" {
 					return nil, errors.New("invalid HTTPS proxy headers")
 				}
+				hasBearer = true
 			}
+		}
+		if int(h.ServerPort) == 2499 && !hasBearer {
+			return nil, errors.New("port 2499 requires bearer authentication")
 		}
 		// Never allow a failed bootstrap to fall through to an unfiltered local lookup.
 		if !isResolvedProxy(h) {

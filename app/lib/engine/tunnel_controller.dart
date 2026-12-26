@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
@@ -294,11 +293,16 @@ class TunnelController {
     _notify();
   }
 
-  List<int> get candidatePorts => _provider.candidatePorts(
+  /// Candidate proxy ports for a specific server node. Mixed-port server
+  /// lists resolve each node's own port instead of reusing the connected or
+  /// last selected node's port.
+  List<int> candidatePortsFor(ServerNode? node) => _provider.candidatePorts(
         portMode: _portMode,
         workingPort: _workingPort,
-        node: _connectedNode ?? _node,
+        node: node,
       );
+
+  List<int> get candidatePorts => candidatePortsFor(_connectedNode ?? _node);
 
   void _cancelHealthTimers() {
     _healthTimer?.cancel();
@@ -455,7 +459,10 @@ class TunnelController {
         gen,
         node,
         creds,
-        _activeSiblings.map((s) => s.hostname).toList(growable: false),
+        _activeSiblings
+            .where((s) => candidatePortsFor(s).contains(port))
+            .map((s) => s.hostname)
+            .toList(growable: false),
         port: port,
         preferReload: _coreRunning,
       );
@@ -842,13 +849,25 @@ class TunnelController {
     for (var i = 0; i < maxDcAttempts; i++) {
       final attempt = dcAttempts[i];
       final measured = _latencySnapshot?.call()[attempt.node.hostname];
-      final ports = _provider
-          .candidatePorts(
-            portMode: _portMode,
-            workingPort: _workingPort,
-            node: attempt.node,
-          )
-          .toList();
+      final candidates = <ServerNode>[
+        attempt.node,
+        ...attempt.siblings.where(
+          (s) => s.dcId == attempt.node.dcId && s.hostname != attempt.node.hostname && !s.locked,
+        ),
+      ];
+      // Mixed-port server lists (for example Firefox locations on 443 next to
+      // locations on 2499) can contain siblings with different ports in one
+      // datacenter. Build the port order from the nodes themselves and, inside
+      // each port attempt, only use nodes that support that port. A sing-box
+      // urltest group still shares one server port, so mismatched siblings are
+      // never injected into its config.
+      final ports = <int>[];
+      for (final n in candidates) {
+        for (final p in candidatePortsFor(n)) {
+          if (!ports.contains(p)) ports.add(p);
+        }
+      }
+      if (ports.isEmpty) continue;
       final preferred = measured?.port;
       if (preferred != null && measured!.isFresh() &&
           measured.state == HostLatencyState.reachable && ports.contains(preferred)) {
@@ -868,17 +887,15 @@ class TunnelController {
         _notify();
         return;
       }
-      final candidates = <ServerNode>[
-        attempt.node,
-        ...attempt.siblings.where(
-          (s) => s.dcId == attempt.node.dcId && s.hostname != attempt.node.hostname && !s.locked,
-        ),
-      ];
       if (!switching) _node = attempt.node;
       _notify();
 
       for (var pIdx = 0; pIdx < portsToTry.length; pIdx++) {
         final port = portsToTry[pIdx];
+        final portCandidates = candidates
+            .where((n) => candidatePortsFor(n).contains(port))
+            .toList(growable: false);
+        if (portCandidates.isEmpty) continue;
         if (gen != _opGen || _manualDisconnect) return;
         var retrySamePortAfter407 = false;
         var skipRemainingPortsForDc = false;
@@ -898,7 +915,7 @@ class TunnelController {
             return;
           }
 
-          var ordered = candidates;
+          var ordered = portCandidates;
           if (_latencyProber != null && !isAutoSwitch) {
             _phase = isAutoSwitch ? TunnelPhase.autoSwitching : TunnelPhase.resolving;
             _notify();
@@ -906,7 +923,7 @@ class TunnelController {
               for (final e in (_latencySnapshot?.call() ?? const <String, HostLatencyEntry>{}).entries)
                 if (e.value.isFresh(expectedPort: port)) e.key: e.value,
             };
-            final poolCandidates = candidates.take(6).toList(growable: false);
+            final poolCandidates = portCandidates.take(6).toList(growable: false);
             final toProbe = poolCandidates
                 .where((n) => !(existing[n.hostname]?.isFresh(expectedPort: port) ?? false))
                 .map((c) => c.hostname)
@@ -957,7 +974,7 @@ class TunnelController {
                 };
               }
             }
-            ordered = orderSiblingsByLatency(candidates, merged);
+            ordered = orderSiblingsByLatency(portCandidates, merged);
             final reachableOnly = ordered
                 .where((n) => merged[n.hostname]?.state == HostLatencyState.reachable)
                 .toList(growable: false);
@@ -1107,26 +1124,11 @@ class TunnelController {
     return _provider.fetchProxyCredentials(session);
   }
 
-  /// Bearer ProxyPass JWTs are rotated before expiry; decode only the payload
-  /// `exp` claim (never logging the token) so cached credentials are skipped
-  /// when they are near/past expiry.
-  bool _credentialsUsable(ProxyCredentials credentials) {
-    if (!credentials.isBearer) return true;
-    final token = credentials.bearerToken!.trim();
-    final parts = token.split('.');
-    if (parts.length < 2) return false;
-    try {
-      final payload = utf8.decode(base64Url.decode(base64Url.normalize(parts[1])));
-      final decoded = jsonDecode(payload);
-      if (decoded is! Map) return false;
-      final exp = (decoded['exp'] as num?)?.toInt();
-      if (exp == null) return false;
-      final nowSeconds = _now().toUtc().millisecondsSinceEpoch ~/ 1000;
-      return exp > nowSeconds + 60;
-    } catch (_) {
-      return false;
-    }
-  }
+  /// Basic proxy credentials stay usable until rotated. Bearer ProxyPass JWTs
+  /// are checked against their `exp` claim (never logging the token) so cached
+  /// credentials are skipped when they are near or past expiry.
+  bool _credentialsUsable(ProxyCredentials credentials) =>
+      proxyCredentialsUsable(credentials, now: _now());
 
   Future<void> _attemptFailed(int gen, AppError error) async {
     if (gen != _opGen || _manualDisconnect) return;

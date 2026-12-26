@@ -186,6 +186,20 @@ device (Android), so they are **not yet verified**:
 11. [ ] Same checks on Android with `ProxyVpnService` (build AARs + APK first).
 12. [ ] Sign out stops tunnel and clears stored session/credentials.
 
+### Firefox IP Protection live checks
+
+1. [ ] Sign in with a real Firefox account, including email 2FA, and sign out.
+2. [ ] Verify active, exhausted-quota, and suspended/no-subscription account states.
+3. [ ] Connect on default port 2499 and on a 443 node from a mixed-port catalog.
+4. [ ] Confirm Autopilot probes mixed-port nodes on their own ports and picks a reachable server.
+5. [ ] Confirm Auto-switch finds a mixed-port replacement and reloads on its port.
+6. [ ] Verify bearer JWT refresh on expiry and single credential refresh after `407`.
+7. [ ] Long session: keep the app open past token expiry, switch server, reconnect; FxA token rotation must persist.
+8. [ ] Same checks on Android; sign out clears `ff_*` session, credentials, and cached servers.
+
+See [`docs/live-testing.md`](docs/live-testing.md) for the coordinated
+Windscribe + Firefox test plan, Windows TUN safety checks, and evidence rules.
+
 ## CI
 
 `.github/workflows/build.yml` has a Windows job (core + Flutter + release

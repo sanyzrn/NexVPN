@@ -114,6 +114,7 @@ func ValidateServiceConfig(configJSON string) error {
 			if !isAllowedHTTPProxyPort(int(portNum)) || portNum != float64(int(portNum)) {
 				return fmt.Errorf("http outbound port %v is not permitted", portNum)
 			}
+			hasBearer := false
 			if rawHeaders, exists := ob["headers"]; exists && rawHeaders != nil {
 				headers, ok := rawHeaders.(map[string]any)
 				if !ok || len(headers) != 1 {
@@ -127,10 +128,17 @@ func ValidateServiceConfig(configJSON string) error {
 					if !ok || !isAllowedBearerHeaderValue(value) {
 						return errors.New("http outbound bearer header is invalid")
 					}
+					hasBearer = true
 				}
 				if username, _ := ob["username"].(string); username != "" {
 					return errors.New("http outbound may not combine bearer header and basic auth")
 				}
+				if password, _ := ob["password"].(string); password != "" {
+					return errors.New("http outbound may not combine bearer header and basic auth")
+				}
+			}
+			if int(portNum) == 2499 && !hasBearer {
+				return errors.New("http outbound port 2499 requires a bearer header")
 			}
 			tlsMap, ok := ob["tls"].(map[string]any)
 			if !ok {

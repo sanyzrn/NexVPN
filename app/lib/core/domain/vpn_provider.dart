@@ -163,6 +163,34 @@ class ProxyCredentials {
   bool get isBearer => bearerToken != null && bearerToken!.isNotEmpty;
 }
 
+/// Returns true when [credentials] can still be used safely.
+///
+/// Basic proxy credentials stay valid until the provider rotates them. Bearer
+/// tokens must be a well-formed JWT payload with an `exp` claim that is still
+/// at least [margin] in the future; malformed or expired tokens force a fresh
+/// fetch from the provider instead of probing or connecting with a dead token.
+bool proxyCredentialsUsable(
+  ProxyCredentials credentials, {
+  DateTime? now,
+  Duration margin = const Duration(seconds: 60),
+}) {
+  if (!credentials.isBearer) return true;
+  final token = credentials.bearerToken!.trim();
+  final parts = token.split('.');
+  if (parts.length != 3) return false;
+  try {
+    final payload = utf8.decode(base64Url.decode(base64Url.normalize(parts[1])));
+    final decoded = jsonDecode(payload);
+    if (decoded is! Map) return false;
+    final exp = (decoded['exp'] as num?)?.toInt();
+    if (exp == null) return false;
+    final nowSeconds = (now ?? DateTime.now()).toUtc().millisecondsSinceEpoch ~/ 1000;
+    return exp > nowSeconds + margin.inSeconds;
+  } catch (_) {
+    return false;
+  }
+}
+
 class BestLocation {
   const BestLocation({
     required this.dcId,

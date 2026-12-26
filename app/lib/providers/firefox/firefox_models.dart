@@ -122,7 +122,7 @@ class FirefoxServerEntry {
 
   static FirefoxServerEntry? fromJson(Map<String, dynamic> json) {
     final host = (json['hostname'] ?? json['host'] ?? '').toString().trim().toLowerCase();
-    if (host.isEmpty) return null;
+    if (!_isSafeHostname(host)) return null;
     final port = (json['port'] as num?)?.toInt() ?? FirefoxConstants.fallbackPort;
     return FirefoxServerEntry(
       hostname: host,
@@ -239,6 +239,11 @@ class FirefoxServerRecord {
   }
 }
 
+bool _isSafeHostname(String host) {
+  if (host.isEmpty || host.length > 253 || host.contains('..')) return false;
+  return RegExp(r'^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$').hasMatch(host);
+}
+
 /// Deterministic positive 31-bit id for a location, used for UI grouping.
 int firefoxStableId(String input) {
   var hash = 2166136261;
@@ -299,7 +304,7 @@ class FirefoxServerList {
           final port = server.effectivePort;
           if (!FirefoxConstants.supportedPorts.contains(port)) continue;
           final host = server.effectiveHostname;
-          if (host.isEmpty) continue;
+          if (!_isSafeHostname(host)) continue;
           nodes.add(ServerNode(
             dcId: dcId,
             city: city.name.isNotEmpty ? city.name : record.name,
@@ -325,7 +330,7 @@ class FirefoxServerList {
       for (final city in record.cities) {
         for (final server in city.servers) {
           final host = server.effectiveHostname;
-          if (host.isEmpty) continue;
+          if (!_isSafeHostname(host)) continue;
           final port = server.effectivePort;
           if (!FirefoxConstants.supportedPorts.contains(port)) continue;
           return BestLocation(

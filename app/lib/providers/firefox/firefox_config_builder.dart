@@ -41,7 +41,9 @@ class FirefoxConfigBuilder {
     void addHost(String raw) {
       final h = raw.trim().toLowerCase();
       if (h.isEmpty || hosts.contains(h) || hosts.length >= maxSiblingHosts) return;
-      if (h.contains(RegExp(r'[\s/:?#@]'))) {
+      if (h.length > 253 ||
+          h.contains('..') ||
+          !RegExp(r'^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$').hasMatch(h)) {
         throw ArgumentError.value(raw, 'hostname', 'Invalid proxy hostname.');
       }
       hosts.add(h);

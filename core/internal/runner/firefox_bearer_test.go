@@ -94,6 +94,15 @@ func TestDirectProbeSupportsBearerToken(t *testing.T) {
 	}
 }
 
+func TestDirectProbeRejectsBearerHeaderInjection(t *testing.T) {
+	for _, token := range []string{"bad\r\nX-Injected: 1", "has space", "tab\ttoken"} {
+		res := probeHostLatencyWithBypass(context.Background(), "127.0.0.1", 443, "", "", token, "target.invalid:443", time.Second, 0)
+		if res.OK || res.Status != ProbeConnectFailed || res.Error != "invalid bearer token" {
+			t.Fatalf("token %q: expected invalid token rejection, got %+v", token, res)
+		}
+	}
+}
+
 func TestRunnerProbeProxyWithBearerHeadersConfig(t *testing.T) {
 	_, leafCert, caPool := generateTestPKI(t)
 	prev := probeRootCAs
@@ -152,6 +161,8 @@ func TestValidateServiceConfigAllowsBearerHTTPProxy(t *testing.T) {
 		cfg  string
 	}{
 		{"disallowed port", strings.Replace(base, `"server_port": 2499`, `"server_port": 2500`, 1)},
+		{"port 2499 basic only", strings.Replace(strings.Replace(strings.Replace(base, `"headers": {"Proxy-Authorization": "Bearer abc.def.ghi"}`, `"username": "u", "password": "p"`, 1), `"headers": `, ``, 1), `"server_port": 2499`, `"server_port": 2499`, 1)},
+		{"header plus password", strings.Replace(base, `"headers": {"Proxy-Authorization": "Bearer abc.def.ghi"}`, `"headers": {"Proxy-Authorization": "Bearer abc.def.ghi"}, "password": "p"`, 1)},
 		{"basic header value", strings.Replace(base, `"Bearer abc.def.ghi"`, `"Basic dXNlcjpwYXNz"`, 1)},
 		{"extra header", strings.Replace(base, `"headers": {"Proxy-Authorization": "Bearer abc.def.ghi"}`, `"headers": {"Proxy-Authorization": "Bearer abc.def.ghi", "X-Test": "1"}`, 1)},
 		{"header plus username", strings.Replace(base, `"headers": {"Proxy-Authorization": "Bearer abc.def.ghi"}`, `"headers": {"Proxy-Authorization": "Bearer abc.def.ghi"}, "username": "u"`, 1)},
