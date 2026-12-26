@@ -31,12 +31,22 @@ ServerNode makeNode({int dcId = 1, String host = 'a.example.com', bool locked = 
     );
 
 class _GateEngine extends FakeTunnelEngine {
+  bool committed = false;
+  final accepted = Completer<void>();
+  final ack = Completer<void>();
   final submitted = Completer<void>();
   final verified = Completer<ProbeResult>();
   @override
-  Future<ProbeResult> reload(String configJson, {String? probeConfigJson}) {
+  Future<ProbeResult> reload(String configJson, {required bool Function() shouldCommit, String? probeConfigJson}) {
     submitted.complete();
-    return verified.future;
+    return verified.future.then((result) async {
+      if (!result.ok) return result;
+      if (!shouldCommit()) return failedProbe;
+      committed = true;
+      accepted.complete();
+      await ack.future;
+      return result;
+    });
   }
 }
 
@@ -353,7 +363,7 @@ void main() {
     manualController.dispose();
   });
 
-  for (final action in ['disable', 'disconnect', 'cancel', 'reject']) {
+  for (final action in ['disable', 'disconnect', 'cancel', 'reject', 'disableAfterCommit', 'disconnectAfterCommit']) {
     test('verified reload transaction handles $action during verification', () async {
       final engine = _GateEngine()
         ..probeResults = const [okProbe, timeoutProbe, timeoutProbe, timeoutProbe];
@@ -373,13 +383,21 @@ void main() {
       if (action == 'disconnect') await controller.disconnect();
       if (action == 'cancel') await controller.cancel();
       engine.verified.complete(action == 'reject' ? timeoutProbe : okProbe);
+      if (action.endsWith('AfterCommit')) {
+        await engine.accepted.future;
+        expect(controller.snapshot.requiresDisconnect, isTrue);
+        if (action == 'disableAfterCommit') controller.updateAutoSwitch(enabled: false, intervalSeconds: 30);
+        if (action == 'disconnectAfterCommit') await controller.disconnect();
+      }
+      engine.ack.complete();
       await checking;
-      if (action == 'disconnect' || action == 'cancel') {
+      expect(engine.committed, action.endsWith('AfterCommit'));
+      if (action.startsWith('disconnect')) {
         expect(controller.state, TunnelState.disconnected);
         expect(engine.startedConfigs, hasLength(1));
       } else {
         expect(controller.state, TunnelState.connected);
-        expect(controller.node?.dcId, action == 'reject' ? 1 : 2);
+        expect(controller.node?.dcId, action == 'disableAfterCommit' ? 2 : 1);
         expect(engine.stops, 0);
       }
     });

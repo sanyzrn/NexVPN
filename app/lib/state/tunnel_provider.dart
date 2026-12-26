@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io';
+import '../engine/windows_tunnel_engine.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -316,7 +316,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       },
       logger: ref.watch(loggerProvider),
     );
-    if (Platform.isWindows || Platform.isAndroid) {
+    if (engine is WindowsTunnelEngine || engine is AndroidTunnelEngine) {
       Set<ConnectivityResult>? previous;
       final subscription = Connectivity().onConnectivityChanged.listen((event) {
         final next = event.where((e) => e != ConnectivityResult.vpn).toSet();
@@ -327,7 +327,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
           return;
         }
         // The VPN service tracks physical network identity while Android is connected.
-        if (Platform.isAndroid && state.activeHost != null) return;
+        if (engine is AndroidTunnelEngine && state.activeHost != null) return;
         controller.networkChanged(next.contains(ConnectivityResult.none) ? 'lost' :
             before.contains(ConnectivityResult.none) ? 'available' : 'switched');
       }, onError: (_) {});
@@ -351,6 +351,10 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     controller.onChanged = () {
       if (_disposed) return;
       final snap = controller.snapshot;
+      if (snap.state != _lastState && (snap.state == TunnelState.disconnected ||
+          snap.state == TunnelState.disconnecting || snap.state == TunnelState.error)) {
+        _intent++;
+      }
       if (engine is AndroidTunnelEngine) {
         final node = snap.node;
         final status = switch (snap.state) {

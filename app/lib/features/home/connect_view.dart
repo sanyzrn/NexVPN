@@ -50,6 +50,11 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
     }
     // Cancel MUST bypass the in-flight connect lock so users can abort a
     // manual connect, switch, or reconnect attempt immediately.
+    if (tunnel.requiresDisconnect) {
+      _activeConnectOpId = null;
+      await notifier.disconnect();
+      return;
+    }
     if (tunnel.canCancel) {
       _activeConnectOpId = null;
       await notifier.cancel();
@@ -159,7 +164,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
             TunnelState.disconnected => l.stateNotConnected,
           };
 
-    final buttonTitle = tunnel.isCancelling
+    final buttonTitle = tunnel.requiresDisconnect ? l.orbDisconnect : tunnel.isCancelling
         ? l.stateCancelling
         : switch (state) {
             TunnelState.connected => l.orbDisconnect,
@@ -172,7 +177,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
             TunnelState.disconnected => l.orbConnect,
           };
 
-    final buttonSubtitle = tunnel.isCancelling
+    final buttonSubtitle = tunnel.requiresDisconnect ? l.tapToDisconnect : tunnel.isCancelling
         ? l.phaseCancellingText
         : switch (state) {
             TunnelState.connected => tunnel.activePort != null
@@ -193,7 +198,7 @@ class _ConnectViewState extends ConsumerState<ConnectView> {
                 : l.tapToConnect,
           };
 
-    final trailingLabel = tunnel.canCancel
+    final trailingLabel = tunnel.requiresDisconnect ? l.orbDisconnect : tunnel.canCancel
         ? l.orbCancel
         : (state == TunnelState.connected && tunnel.activePort != null
             ? '${tunnel.activePort}'

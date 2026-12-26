@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -81,8 +83,7 @@ func (s *proxySlot) prepare(members []option.Outbound) (*pool, error) {
 			return nil, errors.New("invalid HTTPS proxy")
 		}
 		// Never allow a failed bootstrap to fall through to an unfiltered local lookup.
-		addr, err := netip.ParseAddr(h.Server)
-		if err != nil || isDisallowedResolvedIP(addr) {
+		if !isResolvedProxy(h) {
 			continue
 		}
 		if err := manager.Create(scope.Context(), s.router, s.logger, ob.Tag, ob.Type, h); err != nil {
@@ -151,9 +152,24 @@ func (s *proxySlot) commit(expected, next *pool) bool {
 	return true
 }
 
-// Reload probes an isolated pool before publishing it. Failure, stop or a
-// concurrent winner leaves forwarding and the DNS detour untouched.
-func (r *Runner) Reload(config string) ProbeResult {
+func isResolvedProxy(h *option.HTTPOutboundOptions) bool {
+	addr, err := netip.ParseAddr(h.Server)
+	return err == nil && !isDisallowedResolvedIP(addr)
+}
+
+var reloadSequence atomic.Uint64
+
+type pendingReload struct {
+	slot           *proxySlot
+	previous, next *pool
+	spec           *proxySpec
+	result         ProbeResult
+	expiry         *time.Timer
+}
+
+// PrepareReload verifies a candidate without publishing it. The caller must
+// explicitly accept its single-use ID after checking for cancellation.
+func (r *Runner) PrepareReload(config string) ProbeResult {
 	result := ProbeResult{Status: ProbeConnectFailed, Phase: "reload", Target: DefaultProbeTarget}
 	run, box, _ := r.snapshot()
 	if box == nil {
@@ -182,9 +198,9 @@ func (r *Runner) Reload(config string) ProbeResult {
 		result.Phase = "dns"
 		return result
 	}
-	committed := false
+	retained := false
 	defer func() {
-		if !committed {
+		if !retained {
 			_ = next.scope.Close()
 		}
 	}()
@@ -214,16 +230,51 @@ func (r *Runner) Reload(config string) ProbeResult {
 		return result
 	}
 	r.mu.Lock()
-	if r.instance == box && ctx.Err() == nil && slot.commit(previous, next) {
-		r.spec = spec
-		committed = true
-	}
-	r.mu.Unlock()
-	if !committed {
+	defer r.mu.Unlock()
+	if r.instance != box || ctx.Err() != nil {
 		result.OK = false
 		result.Status = ProbeConnectFailed
 		return result
 	}
-	_ = previous.scope.Close()
+	retained = true
+	return r.stageLocked(slot, previous, next, spec, result)
+}
+
+func (r *Runner) stageLocked(slot *proxySlot, previous, next *pool, spec *proxySpec, result ProbeResult) ProbeResult {
+	if r.pending != nil {
+		r.discardLocked()
+	}
+	id := strconv.FormatUint(reloadSequence.Add(1), 10)
+	result.ReloadID = id
+	r.pending = &pendingReload{slot: slot, previous: previous, next: next, spec: spec, result: result,
+		expiry: time.AfterFunc(15*time.Second, func() { r.FinishReload(id, false) })}
 	return result
+}
+
+func (r *Runner) discardLocked() {
+	pending := r.pending
+	r.pending = nil
+	pending.expiry.Stop()
+	_ = pending.next.scope.Close()
+}
+
+// FinishReload is serialized with Stop. Stale acknowledgements can never
+// publish or discard another request's candidate.
+func (r *Runner) FinishReload(id string, accept bool) ProbeResult {
+	failed := ProbeResult{Status: ProbeConnectFailed, Phase: "commit"}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pending
+	if p == nil || p.result.ReloadID != id {
+		return failed
+	}
+	if !accept || r.instance == nil || !p.slot.commit(p.previous, p.next) {
+		r.discardLocked()
+		return failed
+	}
+	p.expiry.Stop()
+	r.pending = nil
+	r.spec = p.spec
+	_ = p.previous.scope.Close()
+	return p.result
 }

@@ -26,6 +26,7 @@ class WindowsTunnelEngine implements TunnelEngine {
   final RedactedLogger? _logger;
   final StreamController<EngineEvent> _events = StreamController<EngineEvent>.broadcast();
 
+  int _lifecycle = 0;
   Process? _process;
   Completer<void>? _startCompleter;
   Completer<ProbeResult>? _reloadCompleter;
@@ -61,8 +62,10 @@ class WindowsTunnelEngine implements TunnelEngine {
 
   @override
   Future<void> start(String configJson, {String? probeConfigJson}) async {
+    final intent = _lifecycle + 1;
     await stop();
     final corePath = await resolveCorePath();
+    if (intent != _lifecycle) throw const AppError(AppErrorCode.coreStartFailed);
     if (corePath == null) {
       throw const AppError(AppErrorCode.coreUnavailable, detail: 'singbox-core.exe not found');
     }
@@ -75,8 +78,13 @@ class WindowsTunnelEngine implements TunnelEngine {
     } catch (err) {
       throw AppError(AppErrorCode.coreUnavailable, detail: _sanitizeLine(err.toString()));
     }
+    if (intent != _lifecycle) {
+      process.kill();
+      throw const AppError(AppErrorCode.coreStartFailed, detail: 'start cancelled');
+    }
     _process = process;
-    _startCompleter = Completer<void>();
+    final started = _startCompleter = Completer<void>();
+    started.future.ignore(); // Stop may complete it before stdin.flush returns.
     _logger?.info('core started pid=${process.pid}');
 
     process.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(
@@ -99,34 +107,50 @@ class WindowsTunnelEngine implements TunnelEngine {
       process.stdin.writeln(configJson);
       await process.stdin.flush();
     } catch (_) {
-      await stop();
+      if (intent == _lifecycle) await stop();
       throw const AppError(AppErrorCode.coreStartFailed, detail: 'cannot write config to core');
     }
 
     try {
       // Generous timeout handles first-time portable UAC prompt approval while
       // service-backed connections normally complete in ~2-3 seconds.
-      await _startCompleter!.future.timeout(const Duration(seconds: 45));
+      await started.future.timeout(const Duration(seconds: 45));
+      if (_process != process || intent != _lifecycle) throw const AppError(AppErrorCode.coreExited);
       _startedOk = true;
     } on TimeoutException {
-      await stop();
+      if (intent == _lifecycle) await stop();
       throw const AppError(AppErrorCode.coreStartFailed, detail: 'core start timed out');
     } on AppError {
-      await stop();
+      if (intent == _lifecycle) await stop();
       rethrow;
     }
   }
 
   @override
-  Future<ProbeResult> reload(String configJson, {String? probeConfigJson}) async {
+  Future<ProbeResult> reload(String configJson, {required bool Function() shouldCommit, String? probeConfigJson}) async {
     final process = _process;
-    if (process == null || !_startedOk || _stopping || _reloadCompleter != null) {
+    if (process == null || !_startedOk || _stopping) {
+      throw const AppError(AppErrorCode.coreExited);
+    }
+    if (_reloadCompleter != null) return ProbeResult.failure(ProbeStatus.connectFailed, 'reload busy');
+    final staged = await _reloadCommand(process, 'stage_reload $configJson');
+    if (!staged.ok) return staged;
+    final id = staged.reloadId;
+    if (id == null || !RegExp(r'^[0-9]+$').hasMatch(id)) throw const AppError(AppErrorCode.coreUnavailable);
+    if (_process != process || _stopping) throw const AppError(AppErrorCode.coreExited);
+    final command = shouldCommit() ? 'commit_reload' : 'abort_reload';
+    return _reloadCommand(process, '$command $id');
+  }
+
+  Future<ProbeResult> _reloadCommand(Process process, String command) async {
+    if (_process != process || _stopping) {
       throw const AppError(AppErrorCode.coreExited);
     }
     final completer = Completer<ProbeResult>();
     _reloadCompleter = completer;
     try {
-      process.stdin.writeln('reload $configJson');
+      completer.future.ignore();
+      process.stdin.writeln(command);
       await process.stdin.flush();
       return await completer.future.timeout(const Duration(seconds: 30));
     } on AppError {
@@ -315,6 +339,7 @@ class WindowsTunnelEngine implements TunnelEngine {
 
   @override
   Future<void> stop() async {
+    ++_lifecycle;
     final process = _process;
     _stopping = true;
     _startedOk = false;

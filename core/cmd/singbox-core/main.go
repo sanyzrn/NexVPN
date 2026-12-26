@@ -11,7 +11,7 @@
 // Protocol (line based, stdin/stdout or Named Pipe):
 //  1. First line: sing-box JSON config (in memory only).
 //  2. Following lines: "probe [host] [timeoutMs]", "probe_diag [host] [timeoutMs]",
-//     "stop" | "quit".
+//     "stage_reload <json>", "commit_reload <id>", "abort_reload <id>", "stop" | "quit".
 //  3. EOF triggers clean teardown and DNS cache flush.
 package main
 
@@ -387,7 +387,15 @@ func handleCommandWithPolicy(r *runner.Runner, line string, enforceServicePolicy
 		cancel()
 		emit(event{Event: "probe", Probe: &result})
 		return false
-	case "reload":
+	case "commit_reload", "abort_reload":
+		if len(fields) != 2 {
+			emit(event{Event: "reload_error", Code: "config_invalid"})
+			return false
+		}
+		result := r.FinishReload(fields[1], fields[0] == "commit_reload")
+		emit(event{Event: "reload_ok", State: "running", Probe: &result})
+		return false
+	case "stage_reload":
 		idx := strings.IndexByte(line, ' ')
 		if idx < 0 {
 			emit(event{Event: "reload_error", Code: "config_missing", Message: "missing config payload"})
@@ -407,7 +415,7 @@ func handleCommandWithPolicy(r *runner.Runner, line string, enforceServicePolicy
 			emit(event{Event: "reload_error", Code: "config_invalid", Message: err.Error()})
 			return false
 		}
-		result := r.Reload(newConfig)
+		result := r.PrepareReload(newConfig)
 		emit(event{Event: "reload_ok", State: "running", Probe: &result})
 		return false
 	case "stop", "quit":

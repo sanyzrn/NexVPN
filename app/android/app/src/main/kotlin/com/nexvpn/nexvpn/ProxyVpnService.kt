@@ -110,6 +110,7 @@ class ProxyVpnService : VpnService(), PlatformBridge {
     override fun onRevoke() {
         stopping = true
         startGen.incrementAndGet()
+        TunnelBridge.cancelPendingStart()
         shutdown("revoked")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

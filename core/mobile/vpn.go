@@ -156,11 +156,23 @@ func StartTunnel(configJSON string, bridge PlatformBridge) error {
 
 // ReloadTunnelJSON never creates a VPN or replaces its file descriptor.
 func ReloadTunnelJSON(config string) string {
- tunnelMu.Lock()
- r:=activeRunner
- tunnelMu.Unlock()
- if r==nil {return marshalResult(runner.ProbeResult{Status:runner.ProbeConnectFailed})}
- return marshalResult(r.Reload(config))
+	tunnelMu.Lock()
+	r := activeRunner
+	tunnelMu.Unlock()
+	if r == nil {
+		return marshalResult(runner.ProbeResult{Status: runner.ProbeConnectFailed})
+	}
+	return marshalResult(r.PrepareReload(config))
+}
+
+func FinishReloadJSON(id string, accept bool) string {
+	tunnelMu.Lock()
+	r := activeRunner
+	tunnelMu.Unlock()
+	if r == nil {
+		return marshalResult(runner.ProbeResult{Status: runner.ProbeConnectFailed})
+	}
+	return marshalResult(r.FinishReload(id, accept))
 }
 
 // StopTunnel cancels any in-flight start, stops the active in-memory tunnel,
@@ -480,34 +492,38 @@ func (p *androidPlatform) NetworkInterfaces() ([]adapter.NetworkInterface, error
 	return common.UniqBy(result, func(it adapter.NetworkInterface) string { return it.Name }), nil
 }
 
-func (p *androidPlatform) UnderNetworkExtension() bool                { return false }
-func (p *androidPlatform) NetworkExtensionIncludeAllNetworks() bool   { return false }
-func (p *androidPlatform) ClearDNSCache()                             { p.bridge.ClearDNSCache() }
-func (p *androidPlatform) RequestPermissionForWIFIState() error       { return nil }
-func (p *androidPlatform) UsePlatformWIFIMonitor() bool               { return false }
-func (p *androidPlatform) ReadWIFIState(context.Context) adapter.WIFIState { return adapter.WIFIState{} }
-func (p *androidPlatform) UsePlatformConnectionOwnerFinder() bool     { return false }
+func (p *androidPlatform) UnderNetworkExtension() bool              { return false }
+func (p *androidPlatform) NetworkExtensionIncludeAllNetworks() bool { return false }
+func (p *androidPlatform) ClearDNSCache()                           { p.bridge.ClearDNSCache() }
+func (p *androidPlatform) RequestPermissionForWIFIState() error     { return nil }
+func (p *androidPlatform) UsePlatformWIFIMonitor() bool             { return false }
+func (p *androidPlatform) ReadWIFIState(context.Context) adapter.WIFIState {
+	return adapter.WIFIState{}
+}
+func (p *androidPlatform) UsePlatformConnectionOwnerFinder() bool { return false }
 func (p *androidPlatform) FindConnectionOwner(*adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, error) {
 	return nil, errors.New("unsupported")
 }
-func (p *androidPlatform) UsePlatformNotification() bool                            { return false }
-func (p *androidPlatform) SendNotification(*adapter.Notification) error             { return nil }
-func (p *androidPlatform) CancelNotification(string, int32) error                   { return nil }
-func (p *androidPlatform) UsePlatformNeighborResolver() bool                        { return false }
+func (p *androidPlatform) UsePlatformNotification() bool                             { return false }
+func (p *androidPlatform) SendNotification(*adapter.Notification) error              { return nil }
+func (p *androidPlatform) CancelNotification(string, int32) error                    { return nil }
+func (p *androidPlatform) UsePlatformNeighborResolver() bool                         { return false }
 func (p *androidPlatform) StartNeighborMonitor(adapter.NeighborUpdateListener) error { return nil }
 func (p *androidPlatform) CloseNeighborMonitor(adapter.NeighborUpdateListener) error { return nil }
-func (p *androidPlatform) UsePlatformShell() bool                                   { return false }
-func (p *androidPlatform) CheckPlatformShell() error                                { return errors.New("unsupported") }
+func (p *androidPlatform) UsePlatformShell() bool                                    { return false }
+func (p *androidPlatform) CheckPlatformShell() error                                 { return errors.New("unsupported") }
 func (p *androidPlatform) OpenShellSession(*adapter.PlatformUser, string, []string, string, int32, int32) (adapter.ShellSession, error) {
 	return nil, errors.New("unsupported")
 }
 func (p *androidPlatform) LookupUser(string) (*adapter.PlatformUser, error) {
 	return nil, errors.New("unsupported")
 }
-func (p *androidPlatform) LookupSFTPServer() (string, error)    { return "", errors.New("unsupported") }
-func (p *androidPlatform) ReadSystemSSHHostKey() ([]byte, error) { return nil, errors.New("unsupported") }
-func (p *androidPlatform) TailscaleHostname() string            { return "" }
-func (p *androidPlatform) UsePlatformBridge() bool              { return false }
+func (p *androidPlatform) LookupSFTPServer() (string, error) { return "", errors.New("unsupported") }
+func (p *androidPlatform) ReadSystemSSHHostKey() ([]byte, error) {
+	return nil, errors.New("unsupported")
+}
+func (p *androidPlatform) TailscaleHostname() string { return "" }
+func (p *androidPlatform) UsePlatformBridge() bool   { return false }
 func (p *androidPlatform) CreateBridge(adapter.BridgeOptions) (adapter.BridgeSession, error) {
 	return nil, errors.New("unsupported")
 }

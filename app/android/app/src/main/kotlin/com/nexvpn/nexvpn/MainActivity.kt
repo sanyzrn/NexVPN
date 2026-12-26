@@ -54,11 +54,15 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "start" -> handleStart(call.argument<String>("config"), result)
-                    "reload" -> {
+                    "reload", "finishReload" -> {
+                        val finish = call.method == "finishReload"
+                        val id = call.argument<String>("id").orEmpty()
+                        val accept = call.argument<Boolean>("accept") == true
                         val config = call.argument<String>("config").orEmpty()
                         executor.execute {
                             try {
-                                val response = Mobile.reloadTunnelJSON(config)
+                                val response = if (finish) Mobile.finishReloadJSON(id, accept)
+                                    else Mobile.reloadTunnelJSON(config)
                                 runOnUiThread { result.success(response) }
                             } catch (_: Throwable) {
                                 runOnUiThread { result.error("reload_failed", "Reload failed", null) }

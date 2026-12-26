@@ -38,7 +38,7 @@ class _WindowsTrayHostState extends ConsumerState<WindowsTrayHost>
   bool _initialized = false;
   String? _lastIconPath;
   String? _lastTooltip;
-  TunnelState? _lastMenuState;
+  (TunnelState, bool)? _lastMenuState;
 
   static const _kOpen = 'open';
   static const _kToggle = 'toggle';
@@ -104,9 +104,9 @@ class _WindowsTrayHostState extends ConsumerState<WindowsTrayHost>
         _lastTooltip = tip;
         await trayManager.setToolTip(tip);
       }
-      if (snap.state != _lastMenuState) {
-        _lastMenuState = snap.state;
-        final isConnected = snap.state == TunnelState.connected;
+      if ((snap.state, snap.requiresDisconnect) != _lastMenuState) {
+        _lastMenuState = (snap.state, snap.requiresDisconnect);
+        final isConnected = snap.state == TunnelState.connected || snap.requiresDisconnect;
         await trayManager.setContextMenu(Menu(items: <MenuItem>[
           MenuItem(key: _kOpen, label: 'Open NexVPN'),
           MenuItem(
@@ -136,7 +136,7 @@ class _WindowsTrayHostState extends ConsumerState<WindowsTrayHost>
   Future<void> _toggleConnection() async {
     final snap = ref.read(tunnelProvider);
     final notifier = ref.read(tunnelProvider.notifier);
-    if (snap.state == TunnelState.connected) {
+    if (snap.state == TunnelState.connected || snap.requiresDisconnect) {
       await notifier.disconnect();
       return;
     }

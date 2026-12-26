@@ -52,6 +52,7 @@ const (
 // round-trip time when the server keeps the TLS socket open, otherwise the
 // first HTTP HEAD response time (never the full cold handshake time).
 type ProbeResult struct {
+	ReloadID    string `json:"reload_id,omitempty"`
 	Status      string `json:"status"`
 	OK          bool   `json:"ok"`
 	Phase       string `json:"phase,omitempty"`
@@ -119,7 +120,7 @@ func extractProxySpec(options option.Options) *proxySpec {
 		if ob.Tag == "proxy" {
 			return specFromHTTP(httpOpts)
 		}
-		if firstHTTP == nil {
+		if firstHTTP == nil || !isResolvedProxy(firstHTTP) && isResolvedProxy(httpOpts) {
 			firstHTTP = httpOpts
 		}
 	}
@@ -169,6 +170,7 @@ type Runner struct {
 	cancel   context.CancelFunc
 	instance *box.Box
 	spec     *proxySpec
+	pending  *pendingReload
 }
 
 // NewRunner creates an idle runner.
@@ -255,6 +257,9 @@ func (r *Runner) Stop() error {
 }
 
 func (r *Runner) stopLocked() error {
+	if r.pending != nil {
+		r.discardLocked()
+	}
 	if r.spec != nil {
 		r.spec.password = ""
 		r.spec.username = ""

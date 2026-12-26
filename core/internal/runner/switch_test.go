@@ -75,3 +75,55 @@ func TestHedgedDNSAndBoundedStaleFallback(t *testing.T) {
 		t.Fatal("used expired or FakeIP answer")
 	}
 }
+
+func TestStagedSiblingPoolRequiresLiveAcknowledgement(t *testing.T) {
+	ctx, cancel := context.WithCancel(baseContext())
+	defer cancel()
+	cfg := testConfigJSON("192.0.2.1", 443, "u", "p", false, false)
+	opts, err := parseConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installSlot(&opts)
+	b, err := box.New(box.Options{Context: ctx, Options: opts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	ob, _ := b.Outbound().Outbound("proxy")
+	s := ob.(*proxySlot)
+	initial := s.live
+	r := &Runner{instance: b}
+	groupCfg := strings.Replace(cfg, `"tag": "proxy"`, `"tag": "ws-1"`, 1)
+	groupCfg = strings.Replace(groupCfg, `{"type": "direct"`, `{"type":"http","tag":"ws-2","server":"192.0.2.2","server_port":9443,"tls":{"enabled":true,"server_name":"test.invalid"}},
+ {"type":"urltest","tag":"proxy","outbounds":["ws-1","ws-2"],"url":"https://test.invalid/"},
+ {"type": "direct"`, 1)
+	members, err := parseConfig(ctx, groupCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := func() string {
+		candidate, err := s.prepare(members.Outbounds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidate.Tag() != "proxy" || candidate.Type() != "urltest" {
+			t.Fatal("wrong candidate group")
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.stageLocked(s, initial, candidate, extractProxySpec(members), ProbeResult{OK: true, Status: ProbeOK}).ReloadID
+	}
+	first := stage()
+	if r.FinishReload(first, false).OK || s.live != initial {
+		t.Fatal("cancel changed active route")
+	}
+	second := stage()
+	if r.FinishReload(first, true).OK || s.live != initial {
+		t.Fatal("stale confirmation changed route")
+	}
+	if !r.FinishReload(second, true).OK || s.live == initial || r.FinishReload(second, true).OK {
+		t.Fatal("commit was not single use")
+	}
+	defer s.live.scope.Close()
+}

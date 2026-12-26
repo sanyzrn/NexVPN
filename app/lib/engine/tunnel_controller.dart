@@ -28,6 +28,7 @@ class TunnelSnapshot {
     required this.state,
     this.phase = TunnelPhase.idle,
     this.isCancelling = false,
+    this.requiresDisconnect = false,
     this.node,
     this.activeHost,
     this.activePort,
@@ -44,6 +45,7 @@ class TunnelSnapshot {
   final TunnelState state;
   final TunnelPhase phase;
   final bool isCancelling;
+  final bool requiresDisconnect;
   final ServerNode? node;
   final String? activeHost;
   final int? activePort;
@@ -227,6 +229,8 @@ class TunnelController {
         state: _state,
         phase: _phase,
         isCancelling: _isCancelling,
+        requiresDisconnect: _coreRunning && (_state == TunnelState.error ||
+            (_switchCommittedToEngine && _connectedNode != null)),
         node: _node,
         activeHost: _activeHost,
         activePort: _activePort,
@@ -364,6 +368,7 @@ class TunnelController {
       }
       if (first.ok) {
         if (_probe?.ok == false) _logger?.info('active path recovered without switching');
+        _error = null;
         _probe = first;
         _reconnectAttempt = 0;
         _notify();
@@ -402,6 +407,8 @@ class TunnelController {
       }
       if (confirm.ok) {
         _logger?.info('auto-switch confirmation succeeded; keeping current server');
+        _error = null;
+        _reconnectAttempt = 0;
         _probe = confirm;
         _notify();
         return;
@@ -562,7 +569,7 @@ class TunnelController {
       }
       if (replacements.isEmpty) {
         final retryDelay = _retryBackoffOverride ??
-            Duration(seconds: (_autoSwitchIntervalSeconds * 2).clamp(15, 60));
+            Duration(seconds: (_autoSwitchIntervalSeconds * (1 << _reconnectAttempt.clamp(1, 3))).clamp(15, 120));
         _logger?.warn('no healthy replacement found; retrying search in ${retryDelay.inSeconds}s');
         _retrySearchTimer = Timer(retryDelay, () {
           if (switchGen != _opGen || _manualDisconnect) return;
@@ -1151,13 +1158,18 @@ class TunnelController {
       'port=$port pool=${siblingHostnames.length}',
     );
     if (gen != _opGen || _manualDisconnect) return;
-    _switchCommittedToEngine = true;
     final probeWatch = Stopwatch()..start();
     late ProbeResult result;
     var startElapsed = 0;
     try {
       if (preferReload) {
-        result = await _engine.reload(configJson, probeConfigJson: probeConfigJson);
+        final network = _networkEpoch;
+        result = await _engine.reload(configJson, probeConfigJson: probeConfigJson, shouldCommit: () {
+          if (gen != _opGen || _manualDisconnect || _networkLost || network != _networkEpoch) return false;
+          _switchCommittedToEngine = true;
+          _notify();
+          return gen == _opGen && !_manualDisconnect;
+        });
       } else {
         await _engine.start(configJson, probeConfigJson: probeConfigJson);
         if (gen != _opGen || _manualDisconnect) return;
@@ -1188,7 +1200,7 @@ class TunnelController {
       'probe failed status=${result.status.name} phase=${result.phase ?? '-'} port=$port '
       'start=${startElapsed}ms probe=${probeWatch.elapsedMilliseconds}ms '
       'establish=${result.establishMs ?? -1}ms total=${result.totalMs ?? -1}ms'
-      'dns=${result.dnsMs ?? -1}ms',
+      ' dns=${result.dnsMs ?? -1}ms',
     );
     _switchCommittedToEngine = false;
     throw _probeToError(result);

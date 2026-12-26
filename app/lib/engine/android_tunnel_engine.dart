@@ -21,7 +21,8 @@ class AndroidTunnelEngine implements TunnelEngine {
   final RedactedLogger? _logger;
   final StreamController<EngineEvent> _events = StreamController<EngineEvent>.broadcast();
   StreamSubscription<dynamic>? _nativeSub;
-  String? _probeConfigJson;
+  bool _running = false;
+  int _lifecycle = 0;
   bool _stopping = false;
 
   void _listenNativeEvents() {
@@ -41,7 +42,10 @@ class AndroidTunnelEngine implements TunnelEngine {
             }
             return;
           }
-          if (state == 'stopped' && _stopping) return;
+          if (state == 'stopped') {
+            _running = false;
+            if (_stopping) return;
+          }
           AppError? error;
           if (kind == 'error') {
             error = AppError(_mapCode((map['code'] ?? '').toString()), detail: message);
@@ -74,26 +78,32 @@ class AndroidTunnelEngine implements TunnelEngine {
   @override
   Future<void> start(String configJson, {String? probeConfigJson}) async {
     _stopping = false;
-    _probeConfigJson = probeConfigJson;
+    final intent = ++_lifecycle;
     try {
       await _channel.invokeMethod<void>('start', <String, dynamic>{'config': configJson});
+      if (intent == _lifecycle) _running = true;
       _logger?.info('android vpn service started');
     } on PlatformException catch (err) {
-      _probeConfigJson = null;
+      _running = false;
       throw AppError(_mapCode(err.code), detail: err.message);
     } on MissingPluginException {
-      _probeConfigJson = null;
+      _running = false;
       throw const AppError(AppErrorCode.coreUnavailable, detail: 'VPN service is not installed');
     }
   }
 
   @override
-  Future<ProbeResult> reload(String configJson, {String? probeConfigJson}) async {
+  Future<ProbeResult> reload(String configJson, {required bool Function() shouldCommit, String? probeConfigJson}) async {
     try {
       final raw = await _channel.invokeMethod<String>('reload', {'config': configJson});
       final result = ProbeResult.fromJson(jsonDecode(raw!) as Map<String, dynamic>);
-      if (result.ok && !_stopping) _probeConfigJson = probeConfigJson;
-      return result;
+      if (!result.ok) return result;
+      if (result.reloadId == null) throw const FormatException();
+      final finish = await _channel.invokeMethod<String>('finishReload', {
+        'id': result.reloadId,
+        'accept': _running && !_stopping && shouldCommit(),
+      });
+      return ProbeResult.fromJson(jsonDecode(finish!) as Map<String, dynamic>);
     } catch (_) {
       throw const AppError(AppErrorCode.coreUnavailable, detail: 'reload outcome unknown');
     }
@@ -111,8 +121,9 @@ class AndroidTunnelEngine implements TunnelEngine {
 
   @override
   Future<void> stop() async {
+    ++_lifecycle;
     _stopping = true;
-    _probeConfigJson = null;
+    _running = false;
     try {
       await _channel.invokeMethod<void>('stop');
     } on PlatformException catch (_) {
@@ -130,13 +141,11 @@ class AndroidTunnelEngine implements TunnelEngine {
     int timeoutMs = 8000,
     bool detailed = false,
   }) async {
-    final probeConfig = _probeConfigJson;
-    if (probeConfig == null) {
+    if (!_running) {
       return ProbeResult.failure(ProbeStatus.connectFailed, 'tunnel is not running');
     }
     try {
       final result = await _channel.invokeMethod<dynamic>('probe', <String, dynamic>{
-        'probeConfig': probeConfig,
         'targetHost': targetHost,
         'timeoutMs': timeoutMs,
         'detailed': detailed,
@@ -168,7 +177,7 @@ class AndroidTunnelEngine implements TunnelEngine {
   }
 
   Future<void> dispose() async {
-    _probeConfigJson = null;
+    _running = false;
     await _nativeSub?.cancel();
     await _events.close();
   }

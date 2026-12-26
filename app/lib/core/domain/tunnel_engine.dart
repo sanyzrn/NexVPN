@@ -15,6 +15,7 @@ class ProbeResult {
   const ProbeResult({
     required this.ok,
     required this.status,
+    this.reloadId,
     this.phase,
     this.port,
     this.rttMs,
@@ -35,6 +36,7 @@ class ProbeResult {
 
   final bool ok;
   final ProbeStatus status;
+  final String? reloadId;
   final String? phase;
   final int? port;
 
@@ -73,6 +75,7 @@ class ProbeResult {
         'traffic_error' => ProbeStatus.trafficError,
         _ => ProbeStatus.connectFailed,
       },
+      reloadId: json['reload_id'] as String?,
       phase: json['phase']?.toString(),
       port: (json['port'] as num?)?.toInt(),
       rttMs: (json['rtt_ms'] as num?)?.toInt(),
@@ -126,7 +129,7 @@ abstract class TunnelEngine {
 
   /// Verify the candidate before atomically switching the active proxy.
   /// A failed probe leaves the previous TUN, DNS and proxy in service.
-  Future<ProbeResult> reload(String configJson, {String? probeConfigJson});
+  Future<ProbeResult> reload(String configJson, {required bool Function() shouldCommit, String? probeConfigJson});
 
   /// Stops the tunnel and releases routes.
   Future<void> stop();
