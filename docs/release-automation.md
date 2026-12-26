@@ -18,19 +18,24 @@ publication. The signing environment needs to allow only main.
 
 The release workflow runs Go checks, version and manifest tests, builds the
 Windows installer and Android APK and runs Flutter analysis and tests.
-Each clean checkout applies the same patch and build increment. Both channels
-use numeric tags such as v0.2.3, so a later stable release also increments
-both numbers. The updater continues to distinguish prereleases via GitHub.
+The identity job selects the next patch and build number from the source
+version and all existing numeric release tags, including detached tags.
+Each clean checkout applies that exact identity. Both channels share the
+same monotonic version sequence. The updater distinguishes prereleases via GitHub.
 
 Review the merged revision before approving the existing android-signing
 environment. Keep required reviewers enabled there. Keys stay in the signing
 job, which verifies the APK certificate and version and the signed manifest.
-Only the downstream job has write permission. It requires main to still match
-the tested merge, pushes the version commit and tag atomically without force,
-then uploads all four assets to a draft before publishing with generated notes.
-If repository rules block the push, publication stops. No protections are
-modified. If upload fails after tagging, inspect the tag and signed artifact
-before completing the draft. Existing versions are never overwritten.
+Only the downstream job has contents write permission. It checks that main
+still matches the tested merge, makes a version-only child commit locally,
+and pushes only its release tag (never a branch update). The tag contains
+the exact version metadata used for the signed assets. Main remains protected
+by the required NexVPN CI check; its development version need not change
+when a release is published. The next release reads the existing tags, so
+version and build numbers are never reused. It uploads all four assets to a
+draft, rechecks main before making it public, and generates release notes.
+No protections are modified. If an upload fails after tagging, inspect the
+tag and signed artifact before completing the draft; do not overwrite a tag.
 
 For a release blocked by the old PR deployment ref, merge this workflow fix
 with the intended label. Re-running the old PR job retains its original ref.
