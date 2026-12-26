@@ -2,9 +2,12 @@ name: NexVPN signed releases
 
 # Manual runs remain draft-only. Publication requires an explicit merged PR label.
 on:
-  pull_request:
+  # A closed PR can still carry refs/pull/<id>/merge for deployment
+  # protection. Run the entire signing chain on the tested main revision.
+  workflow_run:
+    workflows: [build]
     branches: [main]
-    types: [closed]
+    types: [completed]
   workflow_dispatch:
     inputs:
       include_prereleases:
@@ -20,17 +23,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  identity:
+  request:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-        (github.event.pull_request.merged == true &&
-         github.event.pull_request.head.repo.full_name == github.repository &&
-         (contains(github.event.pull_request.labels.*.name, 'release') ||
-          contains(github.event.pull_request.labels.*.name, 'release-beta'))))
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.head_sha == github.sha))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      channel: ${{ steps.request.outputs.channel }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify the tested merge and its release label
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_BETA: ${{ inputs.include_prereleases }}
+        run: python scripts/release_request.py
+
+  identity:
+    needs: request
+    if: needs.request.outputs.channel == 'stable' || needs.request.outputs.channel == 'beta'
     runs-on: ubuntu-latest
     outputs:
-      channel: ${{ steps.plan.outputs.channel }}
+      channel: ${{ needs.request.outputs.channel }}
       version: ${{ steps.info.outputs.version }}
       build: ${{ steps.info.outputs.build }}
     steps:
@@ -47,23 +71,9 @@ jobs:
           cd core
           go vet ./...
           go test -race -count=1 ./...
-      - name: Select channel and prepare next build
-        id: plan
-        env:
-          STABLE: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
-          BETA: ${{ contains(github.event.pull_request.labels.*.name, 'release-beta') }}
-          MANUAL_BETA: ${{ inputs.include_prereleases }}
-        run: |
-          set -euo pipefail
-          channel=stable
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            [[ "$STABLE" != "$BETA" ]] || { echo "Choose exactly one release label"; exit 1; }
-            if [[ "$BETA" == true ]]; then channel=beta; fi
-            python scripts/release_version.py --bump
-          elif [[ "$MANUAL_BETA" == true ]]; then
-            channel=beta
-          fi
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - name: Prepare next build
+        if: github.event_name == 'workflow_run'
+        run: python scripts/release_version.py --bump
       - name: Validate version and public verification identity
         id: info
         env:
@@ -103,7 +113,7 @@ jobs:
           channel: stable
           cache: true
       - name: Apply tested version
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'workflow_run'
         run: python scripts/release_version.py --bump
       - name: Build and package Windows
         shell: pwsh
@@ -141,7 +151,7 @@ jobs:
           channel: stable
           cache: true
       - name: Apply tested version
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'workflow_run'
         run: python scripts/release_version.py --bump
       - name: Test and build Android (development-signed, not for distribution)
         run: |
@@ -272,7 +282,7 @@ jobs:
 
   publish:
     needs: [identity, sign]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'pull_request' && github.event.pull_request.merged
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_run'
     runs-on: ubuntu-latest
     permissions:
       contents: write
