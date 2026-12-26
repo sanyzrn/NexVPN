@@ -95,10 +95,11 @@ RankedServer? rankServers(
 }
 
 final fastestProvider = Provider<RankedServer?>((ref) => _rank(ref));
-final fasterAlternativeProvider = Provider<RankedServer?>((ref) {
-  final tunnel = ref.watch(tunnelProvider);
-  final best = _rank(ref, exclude: tunnel.activeHost);
-  if (best == null || best.ms >= (tunnel.rttMs ?? 0)) return null;
+// Pass the active endpoint as input. The tunnel can query this ranking
+// without the ranking subscribing back to the tunnel notifier.
+final fasterAlternativeProvider = Provider.autoDispose.family<RankedServer?, (String?, int?)>((ref, path) {
+  final best = _rank(ref, exclude: path.$1);
+  if (best == null || best.ms >= (path.$2 ?? 0)) return null;
   return best;
 });
 

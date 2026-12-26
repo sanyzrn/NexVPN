@@ -284,12 +284,12 @@ void main() {
     final tunnel = container.read(tunnelProvider.notifier);
     await tunnel.connect(current);
     await container.read(latencyProvider.notifier).measureDatacenters([current, next]);
-    expect(container.read(fasterAlternativeProvider)?.entry.node.hostname, next.hostname);
+    expect(container.read(fasterAlternativeProvider((current.hostname, 42)))?.entry.node.hostname, next.hostname);
     expect(await tunnel.fastestSwitch(), isTrue);
     expect(container.read(tunnelProvider).activeHost, next.hostname);
     expect(engine.reloadedConfigs, hasLength(1));
     expect(engine.stops, 0);
-    expect(container.read(fasterAlternativeProvider), isNull);
+    expect(container.read(fasterAlternativeProvider((next.hostname, 42))), isNull);
   });
 
   test('Autopilot probes each server on its own port and picks the fastest reachable', () async {

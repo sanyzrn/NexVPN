@@ -917,8 +917,8 @@ class _FastestSwitchState extends ConsumerState<_FastestSwitch> {
 
   @override
   Widget build(BuildContext context) {
-    final best = ref.watch(fasterAlternativeProvider);
     final live = ref.watch(tunnelProvider);
+    final best = ref.watch(fasterAlternativeProvider((live.activeHost, live.rttMs)));
     if (best == null || live.rttMs == null || best.ms >= live.rttMs! ||
         best.entry.node.hostname == live.activeHost) { return const SizedBox.shrink(); }
     return Padding(

@@ -669,7 +669,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
 
   Future<bool> fastestSwitch() async {
     final current = controller.snapshot;
-    final best = ref.read(fasterAlternativeProvider);
+    final best = ref.read(fasterAlternativeProvider((current.activeHost, current.rttMs)));
     if (best == null || current.state != TunnelState.connected || current.rttMs == null ||
         best.ms >= current.rttMs! || current.activeHost == best.entry.node.hostname) { return false; }
     final intent = ++_intent;
