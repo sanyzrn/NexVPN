@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from create_update_manifest import create_manifest
-from release_version import prepare, PUB, TARGETS
+from release_version import prepare, next_release, PUB, TARGETS
 
 
 class ReleaseDryRun(unittest.TestCase):
@@ -48,3 +48,30 @@ class ReleaseDryRun(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare(self.root, True)
         self.assertEqual((self.root / PUB).read_bytes(), original)
+
+    def test_detached_release_tags_advance_version_without_main_push(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
+        git("init", "-b", "main")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.invalid")
+        git("add", ".")
+        git("commit", "-m", "tested main")
+        base_sha = git("rev-parse", "HEAD")
+        old, build = prepare(self.root, False)
+        initial = next_release(self.root)
+        version, number = prepare(self.root, target=initial)
+        self.assertEqual(number, build + 1)
+        git("checkout", "--detach")
+        git("commit", "-am", "version-only release")
+        git("tag", "v" + version)
+        git("checkout", "main")
+        self.assertEqual(git("rev-parse", "HEAD"), base_sha)
+        self.assertEqual(prepare(self.root, False), (old, build))
+        following = next_release(self.root)
+        self.assertEqual(following, (*initial[:2], initial[2] + 1, initial[3] + 1))
+        self.assertEqual(prepare(self.root, target=following), (
+            ".".join(map(str, following[:3])), following[3]))
+        with self.assertRaises(ValueError):
+            prepare(self.root, target=initial)

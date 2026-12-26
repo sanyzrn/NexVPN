@@ -61,6 +61,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0 # Include detached release tags for monotonic versioning.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: core/go.mod
@@ -73,7 +74,7 @@ jobs:
           go test -race -count=1 ./...
       - name: Prepare next build
         if: github.event_name == 'workflow_run'
-        run: python scripts/release_version.py --bump
+        run: python scripts/release_version.py --next-tag
       - name: Validate version and public verification identity
         id: info
         env:
@@ -114,7 +115,11 @@ jobs:
           cache: true
       - name: Apply tested version
         if: github.event_name == 'workflow_run'
-        run: python scripts/release_version.py --bump
+        env:
+          VERSION: ${{ needs.identity.outputs.version }}
+          BUILD: ${{ needs.identity.outputs.build }}
+        shell: bash
+        run: python scripts/release_version.py --set-version "$VERSION+$BUILD"
       - name: Build and package Windows
         shell: pwsh
         run: ./scripts/build_windows.ps1 -Installer
@@ -152,7 +157,10 @@ jobs:
           cache: true
       - name: Apply tested version
         if: github.event_name == 'workflow_run'
-        run: python scripts/release_version.py --bump
+        env:
+          VERSION: ${{ needs.identity.outputs.version }}
+          BUILD: ${{ needs.identity.outputs.build }}
+        run: python scripts/release_version.py --set-version "$VERSION+$BUILD"
       - name: Test and build Android (development-signed, not for distribution)
         run: |
           bash ./scripts/build_android.sh
@@ -303,20 +311,25 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          ensure_main() {
+            test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          }
+          ensure_main
           if git rev-parse --verify --quiet "refs/tags/$tag" || gh release view "$tag" >/dev/null 2>&1; then
             echo "Version already exists"
             exit 1
           fi
-          python scripts/release_version.py --bump
+          python scripts/release_version.py --set-version "$VERSION+$BUILD"
           python scripts/release_version.py | grep -Fx "version=$VERSION"
           python scripts/release_version.py | grep -Fx "build=$BUILD"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "chore(release): NexVPN $VERSION+$BUILD ($CHANNEL)"
           git tag "$tag"
-          # No forced updates. Branch rules or a newer merge stop both refs.
-          git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
+          # The tagged commit contains only the version edits on the tested main
+          # revision. Never push to protected main or bypass its required CI.
+          ensure_main
+          git push origin "refs/tags/$tag:refs/tags/$tag"
           flags=(--latest)
           if [[ "$CHANNEL" == beta ]]; then flags=(--prerelease --latest=false); fi
           gh release create "$tag" --verify-tag --title "NexVPN $VERSION" \
@@ -324,4 +337,5 @@ jobs:
             "release-assets/NexVPN-Setup-$VERSION.exe" \
             "release-assets/NexVPN-$VERSION-android.apk" \
             release-assets/nexvpn-update.json release-assets/nexvpn-update.json.sig
+          ensure_main
           gh release edit "$tag" --draft=false "${flags[@]}"
