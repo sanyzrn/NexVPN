@@ -1,7 +1,10 @@
-name: Prepare signed NexVPN draft release
+name: NexVPN signed releases
 
-# Explicit owner action only. Nothing is published by this workflow.
+# Manual runs remain draft-only. Publication requires an explicit merged PR label.
 on:
+  pull_request:
+    branches: [main]
+    types: [closed]
   workflow_dispatch:
     inputs:
       include_prereleases:
@@ -18,17 +21,49 @@ concurrency:
 
 jobs:
   identity:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.pull_request.merged == true &&
+         github.event.pull_request.head.repo.full_name == github.repository &&
+         (contains(github.event.pull_request.labels.*.name, 'release') ||
+          contains(github.event.pull_request.labels.*.name, 'release-beta'))))
     runs-on: ubuntu-latest
     outputs:
+      channel: ${{ steps.plan.outputs.channel }}
       version: ${{ steps.info.outputs.version }}
       build: ${{ steps.info.outputs.build }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Validate manifest generator
-        run: python -m unittest discover -s scripts -p test_create_update_manifest.py
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: Test release contract and core
+        run: |
+          python -m unittest discover -s scripts
+          cd core
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Select channel and prepare next build
+        id: plan
+        env:
+          STABLE: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
+          BETA: ${{ contains(github.event.pull_request.labels.*.name, 'release-beta') }}
+          MANUAL_BETA: ${{ inputs.include_prereleases }}
+        run: |
+          set -euo pipefail
+          channel=stable
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$STABLE" != "$BETA" ]] || { echo "Choose exactly one release label"; exit 1; }
+            if [[ "$BETA" == true ]]; then channel=beta; fi
+            python scripts/release_version.py --bump
+          elif [[ "$MANUAL_BETA" == true ]]; then
+            channel=beta
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - name: Validate version and public verification identity
         id: info
         env:
@@ -53,7 +88,7 @@ jobs:
     runs-on: windows-latest
     env:
       NEXVPN_UPDATE_PUBLIC_KEY: ${{ vars.NEXVPN_UPDATE_PUBLIC_KEY }}
-      NEXVPN_UPDATE_CHANNEL: ${{ inputs.include_prereleases && 'beta' || 'stable' }}
+      NEXVPN_UPDATE_CHANNEL: ${{ needs.identity.outputs.channel }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -67,6 +102,9 @@ jobs:
           flutter-version: "3.47.9"
           channel: stable
           cache: true
+      - name: Apply tested version
+        if: github.event_name == 'pull_request'
+        run: python scripts/release_version.py --bump
       - name: Build and package Windows
         shell: pwsh
         run: ./scripts/build_windows.ps1 -Installer
@@ -81,7 +119,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NEXVPN_UPDATE_PUBLIC_KEY: ${{ vars.NEXVPN_UPDATE_PUBLIC_KEY }}
-      NEXVPN_UPDATE_CHANNEL: ${{ inputs.include_prereleases && 'beta' || 'stable' }}
+      NEXVPN_UPDATE_CHANNEL: ${{ needs.identity.outputs.channel }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -102,6 +140,9 @@ jobs:
           flutter-version: "3.47.9"
           channel: stable
           cache: true
+      - name: Apply tested version
+        if: github.event_name == 'pull_request'
+        run: python scripts/release_version.py --bump
       - name: Test and build Android (development-signed, not for distribution)
         run: |
           bash ./scripts/build_android.sh
@@ -199,7 +240,7 @@ jobs:
 
   draft:
     needs: [identity, sign]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -228,3 +269,49 @@ jobs:
             release-assets/NexVPN-Setup-"$VERSION".exe \
             release-assets/NexVPN-"$VERSION"-android.apk \
             release-assets/nexvpn-update.json release-assets/nexvpn-update.json.sig
+
+  publish:
+    needs: [identity, sign]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'pull_request' && github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: NexVPN-signed-release
+          path: release-assets
+      - name: Publish only the approved and tested merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.identity.outputs.version }}
+          BUILD: ${{ needs.identity.outputs.build }}
+          CHANNEL: ${{ needs.identity.outputs.channel }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          if git rev-parse --verify --quiet "refs/tags/$tag" || gh release view "$tag" >/dev/null 2>&1; then
+            echo "Version already exists"
+            exit 1
+          fi
+          python scripts/release_version.py --bump
+          python scripts/release_version.py | grep -Fx "version=$VERSION"
+          python scripts/release_version.py | grep -Fx "build=$BUILD"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(release): NexVPN $VERSION+$BUILD ($CHANNEL)"
+          git tag "$tag"
+          # No forced updates. Branch rules or a newer merge stop both refs.
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
+          flags=(--latest)
+          if [[ "$CHANNEL" == beta ]]; then flags=(--prerelease --latest=false); fi
+          gh release create "$tag" --verify-tag --title "NexVPN $VERSION" \
+            --generate-notes --draft \
+            "release-assets/NexVPN-Setup-$VERSION.exe" \
+            "release-assets/NexVPN-$VERSION-android.apk" \
+            release-assets/nexvpn-update.json release-assets/nexvpn-update.json.sig
+          gh release edit "$tag" --draft=false "${flags[@]}"
