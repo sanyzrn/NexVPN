@@ -124,10 +124,9 @@ abstract class TunnelEngine {
   /// Throws [AppError] on failure.
   Future<void> start(String configJson, {String? probeConfigJson});
 
-  /// Replaces the running tunnel config in-place when supported (avoiding
-  /// extra UAC prompts on Windows). Implementations without in-place reload
-  /// delegate to [start].
-  Future<void> reload(String configJson, {String? probeConfigJson});
+  /// Verify the candidate before atomically switching the active proxy.
+  /// A failed probe leaves the previous TUN, DNS and proxy in service.
+  Future<ProbeResult> reload(String configJson, {String? probeConfigJson});
 
   /// Stops the tunnel and releases routes.
   Future<void> stop();

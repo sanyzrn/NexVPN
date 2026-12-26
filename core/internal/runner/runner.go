@@ -35,15 +35,15 @@ import (
 
 // Probe status values returned to the application layer.
 const (
-	ProbeOK                = "ok"
-	ProbeDNSError          = "dns_error"
-	ProbeTCPError          = "tcp_error"
-	ProbeProxyAuthRequired = "proxy_auth_required"
-	ProbeTLSError          = "tls_error"
-	ProbeTimeout           = "timeout"
-	ProbeTrafficError      = "traffic_error"
-	ProbeConnectFailed     = "connect_failed"
-	DefaultProbeTarget     = "cp.cloudflare.com:443"
+	ProbeOK                  = "ok"
+	ProbeDNSError            = "dns_error"
+	ProbeTCPError            = "tcp_error"
+	ProbeProxyAuthRequired   = "proxy_auth_required"
+	ProbeTLSError            = "tls_error"
+	ProbeTimeout             = "timeout"
+	ProbeTrafficError        = "traffic_error"
+	ProbeConnectFailed       = "connect_failed"
+	DefaultProbeTarget       = "cp.cloudflare.com:443"
 	DefaultProbeTargetNoPort = "cp.cloudflare.com"
 )
 
@@ -187,8 +187,7 @@ func (r *Runner) Start(configJSON string) error {
 //
 // Config parsing and box construction happen BEFORE closing any active
 // instance so malformed or unconstructable configs never tear down a working
-// tunnel. (True zero-gap outbound hot-swap without restarting TUN requires a
-// persistent outbound wrapper and is tracked separately.)
+// tunnel. Use Reload on a live TUN.
 func (r *Runner) StartWithContext(parentCtx context.Context, configJSON string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -201,6 +200,9 @@ func (r *Runner) StartWithContext(parentCtx context.Context, configJSON string) 
 		return fmt.Errorf("decode config: %w", err)
 	}
 	spec := extractProxySpec(options)
+	if len(options.Inbounds) > 0 && spec != nil {
+		installSlot(&options)
+	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
@@ -319,6 +321,8 @@ func (r *Runner) ProbeProxy(parent context.Context, targetHost string, timeout t
 	}
 	// Bounded retry (max 1 extra attempt) only on transient transport failures.
 	// Never retry 407 auth failures or TLS certificate validation errors.
+	parent, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
 	const maxAttempts = 2
 	var result ProbeResult
 	for attempt := 0; attempt < maxAttempts; attempt++ {
@@ -333,7 +337,7 @@ func (r *Runner) ProbeProxy(parent context.Context, targetHost string, timeout t
 			}
 		}
 		result = r.probeProxyOnce(parent, targetAddr, host, timeout)
-		if result.OK || result.Status == ProbeProxyAuthRequired || result.Status == ProbeTLSError {
+		if result.OK || (result.Status != ProbeTCPError && result.Status != ProbeConnectFailed) {
 			return result
 		}
 		if runCtx.Err() != nil {
@@ -624,7 +628,7 @@ func probeOverTunnelConn(
 		result.Status = ProbeOK
 		result.Phase = "ok"
 		result.OK = true
-		result.RTTMs = result.HTTPMs
+		result.RTTMs = max(1, result.HTTPMs)
 		result.RTTIsWarm = false
 	default:
 		result.Status = ProbeTrafficError
@@ -640,12 +644,15 @@ func probeOverTunnelConn(
 		deadline, hasDeadline := ctx.Deadline()
 		if !hasDeadline || time.Until(deadline) >= 600*time.Millisecond {
 			warmStart := time.Now()
+			if !hasDeadline || time.Until(deadline) > 1500*time.Millisecond {
+				_ = conn.SetDeadline(warmStart.Add(1500 * time.Millisecond))
+			}
 			secondReq := "HEAD / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: NexVPN-Probe/1.0\r\nConnection: close\r\n\r\n"
 			if _, err := tlsConn.Write([]byte(secondReq)); err == nil {
 				if warmResp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodHead}); err == nil {
 					_ = warmResp.Body.Close()
 					if warmResp.StatusCode >= 200 && warmResp.StatusCode < 400 {
-						warm := time.Since(warmStart).Milliseconds()
+						warm := max(1, time.Since(warmStart).Milliseconds())
 						result.WarmRTTMs = &warm
 						result.RTTMs = warm
 						result.RTTIsWarm = true

@@ -156,11 +156,12 @@ class FakeTunnelEngine implements TunnelEngine {
   }
 
   @override
-  Future<void> reload(String configJson, {String? probeConfigJson}) async {
+  Future<ProbeResult> reload(String configJson, {String? probeConfigJson}) async {
     if (startError != null) throw startError!;
     reloadedConfigs.add(configJson);
     startedConfigs.add(configJson);
     if (probeConfigJson != null) startedProbeConfigs.add(probeConfigJson);
+    return probe();
   }
 
   @override

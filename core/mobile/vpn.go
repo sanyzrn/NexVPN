@@ -154,6 +154,15 @@ func StartTunnel(configJSON string, bridge PlatformBridge) error {
 	return nil
 }
 
+// ReloadTunnelJSON never creates a VPN or replaces its file descriptor.
+func ReloadTunnelJSON(config string) string {
+ tunnelMu.Lock()
+ r:=activeRunner
+ tunnelMu.Unlock()
+ if r==nil {return marshalResult(runner.ProbeResult{Status:runner.ProbeConnectFailed})}
+ return marshalResult(r.Reload(config))
+}
+
 // StopTunnel cancels any in-flight start, stops the active in-memory tunnel,
 // and clears proxy credentials.
 func StopTunnel() {

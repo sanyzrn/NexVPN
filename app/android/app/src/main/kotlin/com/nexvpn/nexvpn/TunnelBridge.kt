@@ -21,6 +21,9 @@ object TunnelBridge {
     @Volatile
     private var running = false
 
+    @Volatile
+    var notification: ((String, String) -> Unit)? = null
+
     fun setEventSink(sink: EventChannel.EventSink?) {
         eventSink = sink
     }

@@ -28,7 +28,7 @@ class WindowsTunnelEngine implements TunnelEngine {
 
   Process? _process;
   Completer<void>? _startCompleter;
-  Completer<void>? _reloadCompleter;
+  Completer<ProbeResult>? _reloadCompleter;
   Completer<ProbeResult>? _probeCompleter;
   bool _startedOk = false;
   bool _stopping = false;
@@ -118,27 +118,22 @@ class WindowsTunnelEngine implements TunnelEngine {
   }
 
   @override
-  Future<void> reload(String configJson, {String? probeConfigJson}) async {
+  Future<ProbeResult> reload(String configJson, {String? probeConfigJson}) async {
     final process = _process;
-    if (process == null || !_startedOk || _stopping) {
-      await start(configJson, probeConfigJson: probeConfigJson);
-      return;
+    if (process == null || !_startedOk || _stopping || _reloadCompleter != null) {
+      throw const AppError(AppErrorCode.coreExited);
     }
-    final completer = Completer<void>();
+    final completer = Completer<ProbeResult>();
     _reloadCompleter = completer;
     try {
       process.stdin.writeln('reload $configJson');
       await process.stdin.flush();
+      return await completer.future.timeout(const Duration(seconds: 30));
+    } on AppError {
+      rethrow;
     } catch (_) {
-      if (_reloadCompleter == completer) _reloadCompleter = null;
-      await start(configJson, probeConfigJson: probeConfigJson);
-      return;
-    }
-    try {
-      await completer.future.timeout(const Duration(seconds: 25));
-    } on TimeoutException {
-      await stop();
-      throw const AppError(AppErrorCode.coreStartFailed, detail: 'core reload timed out');
+      // An unknown commit outcome must not be presented as the old server.
+      throw const AppError(AppErrorCode.coreUnavailable, detail: 'reload outcome unknown');
     } finally {
       if (_reloadCompleter == completer) _reloadCompleter = null;
     }
@@ -186,7 +181,12 @@ class WindowsTunnelEngine implements TunnelEngine {
         final replaced = map['replaced'] == true;
         final reloadComp = _reloadCompleter;
         if (reloadComp != null && !reloadComp.isCompleted) {
-          reloadComp.complete();
+          final raw = map['probe'];
+          if (raw is Map) {
+            reloadComp.complete(ProbeResult.fromJson(Map<String, dynamic>.from(raw)));
+          } else {
+            reloadComp.completeError(const AppError(AppErrorCode.coreUnavailable));
+          }
         }
         if (!_events.isClosed && tunAddr != null && tunAddr.isNotEmpty) {
           _events.add(EngineEvent(

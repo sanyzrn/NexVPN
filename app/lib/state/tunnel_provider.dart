@@ -7,6 +7,7 @@ import '../core/domain/connection_state.dart';
 import '../core/domain/server_node.dart';
 import '../core/domain/tunnel_engine.dart';
 import '../core/domain/vpn_provider.dart';
+import '../engine/android_tunnel_engine.dart';
 import '../engine/autopilot.dart';
 import '../engine/latency_service.dart';
 import '../engine/tunnel_controller.dart';
@@ -274,10 +275,13 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
 
   @override
   TunnelSnapshot build() {
+    _disposed = false;
+    final engine = ref.watch(tunnelEngineProvider);
+    String? lastNotification;
     final initialSettings = ref.read(settingsProvider);
     controller = TunnelController(
       provider: ref.watch(vpnProviderProvider),
-      engine: ref.watch(tunnelEngineProvider),
+      engine: engine,
       store: ref.watch(credentialStoreProvider),
       configBuilder: ref.watch(configBuilderProvider),
       latencyProber: ref.watch(latencyProberProvider),
@@ -325,6 +329,24 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     controller.onChanged = () {
       if (_disposed) return;
       final snap = controller.snapshot;
+      if (engine is AndroidTunnelEngine) {
+        final node = snap.node;
+        final status = switch (snap.state) {
+          TunnelState.connected => 'Connected',
+          TunnelState.switching => 'Switching',
+          TunnelState.reconnecting => 'Checking connection',
+          TunnelState.connecting => 'Connecting',
+          TunnelState.error => 'Connection unavailable',
+          _ => '',
+        };
+        final location = node == null ? '' : [node.countryName, node.city, node.nick]
+            .where((part) => part.isNotEmpty).join(' · ');
+        final key = '$status/$location';
+        if (key != lastNotification && status.isNotEmpty) {
+          unawaited(engine.updateNotification(status, location));
+        }
+        lastNotification = key;
+      }
       final prevState = _lastState;
       _lastState = snap.state;
       if (snap.state == TunnelState.connected && snap.node != null) {

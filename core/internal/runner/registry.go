@@ -30,6 +30,7 @@ func registryContext(ctx context.Context) context.Context {
 	direct.RegisterOutbound(outboundRegistry)
 	protocolhttp.RegisterOutbound(outboundRegistry)
 	group.RegisterURLTest(outboundRegistry)
+	outbound.Register(outboundRegistry, "nex-slot", newSlot)
 
 	endpointRegistry := endpoint.NewRegistry()
 

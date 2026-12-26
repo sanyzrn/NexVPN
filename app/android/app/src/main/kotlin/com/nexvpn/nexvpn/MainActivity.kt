@@ -1,6 +1,9 @@
 package com.nexvpn.nexvpn
 
 import android.content.Intent
+import android.os.Build
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.VpnService
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -51,7 +54,29 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "start" -> handleStart(call.argument<String>("config"), result)
+                    "reload" -> {
+                        val config = call.argument<String>("config").orEmpty()
+                        executor.execute {
+                            try {
+                                val response = Mobile.reloadTunnelJSON(config)
+                                runOnUiThread { result.success(response) }
+                            } catch (_: Throwable) {
+                                runOnUiThread { result.error("reload_failed", "Reload failed", null) }
+                            }
+                        }
+                    }
+                    "notification" -> {
+                        TunnelBridge.notification?.invoke(
+                            call.argument<String>("status").orEmpty(),
+                            call.argument<String>("location").orEmpty(),
+                        )
+                        result.success(null)
+                    }
                     "stop" -> {
+                        pendingStartResult?.error("cancelled", "Cancelled", null)
+                        pendingStartResult = null
+                        pendingConfig = null
+                        TunnelBridge.cancelPendingStart()
                         startService(
                             Intent(this, ProxyVpnService::class.java)
                                 .setAction(ProxyVpnService.ACTION_STOP),
@@ -59,7 +84,6 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "probe" -> handleProbe(
-                        call.argument<String>("probeConfig") ?: "",
                         call.argument<String>("targetHost") ?: "cp.cloudflare.com",
                         call.argument<Int>("timeoutMs") ?: 8000,
                         call.argument<Boolean>("detailed") ?: false,
@@ -92,11 +116,32 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun launchService(config: String, result: MethodChannel.Result) {
+        val prefs = getPreferences(MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("asked_notifications", false)) {
+            prefs.edit().putBoolean("asked_notifications", true).apply()
+            pendingConfig = config
+            pendingStartResult = result
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION)
+            return
+        }
         TunnelBridge.expectStart(result)
         val intent = Intent(this, ProxyVpnService::class.java)
             .setAction(ProxyVpnService.ACTION_START)
             .putExtra(ProxyVpnService.EXTRA_CONFIG, config)
         startForegroundService(intent)
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code != REQUEST_NOTIFICATION) return
+        val config = pendingConfig
+        val result = pendingStartResult
+        pendingConfig = null
+        pendingStartResult = null
+        // VPN consent is independent of notification permission.
+        if (config != null && result != null) launchService(config, result)
     }
 
     @Deprecated("Deprecated in Java")
@@ -116,7 +161,6 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleProbe(
-        probeConfig: String,
         targetHost: String,
         timeoutMs: Int,
         detailed: Boolean,
@@ -124,13 +168,8 @@ class MainActivity : FlutterActivity() {
     ) {
         executor.execute {
             try {
-                val json = if (TunnelBridge.isRunning()) {
-                    Mobile.probeActiveTunnelJSON(targetHost, timeoutMs, detailed)
-                } else if (detailed) {
-                    Mobile.probeProxyDetailedJSON(probeConfig, targetHost, timeoutMs)
-                } else {
-                    Mobile.probeProxyJSON(probeConfig, targetHost, timeoutMs)
-                }
+                // A temporary core would falsely report success after Disconnect.
+                val json = Mobile.probeActiveTunnelJSON(targetHost, timeoutMs, detailed)
                 val obj = JSONObject(json)
                 val map = hashMapOf<String, Any?>(
                     "ok" to obj.optBoolean("ok"),
@@ -184,6 +223,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
+        private const val REQUEST_NOTIFICATION = 4012
         private const val REQUEST_VPN = 4011
     }
 }

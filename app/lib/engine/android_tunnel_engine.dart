@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -87,8 +88,26 @@ class AndroidTunnelEngine implements TunnelEngine {
   }
 
   @override
-  Future<void> reload(String configJson, {String? probeConfigJson}) =>
-      start(configJson, probeConfigJson: probeConfigJson);
+  Future<ProbeResult> reload(String configJson, {String? probeConfigJson}) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('reload', {'config': configJson});
+      final result = ProbeResult.fromJson(jsonDecode(raw!) as Map<String, dynamic>);
+      if (result.ok && !_stopping) _probeConfigJson = probeConfigJson;
+      return result;
+    } catch (_) {
+      throw const AppError(AppErrorCode.coreUnavailable, detail: 'reload outcome unknown');
+    }
+  }
+
+  Future<void> updateNotification(String status, String location) async {
+    try {
+      await _channel.invokeMethod<void>('notification', {'status': status, 'location': location});
+    } on PlatformException {
+      _logger?.warn('notification unavailable');
+    } on MissingPluginException {
+      // Tests without a platform channel.
+    }
+  }
 
   @override
   Future<void> stop() async {

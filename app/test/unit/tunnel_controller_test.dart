@@ -30,6 +30,16 @@ ServerNode makeNode({int dcId = 1, String host = 'a.example.com', bool locked = 
       locked: locked,
     );
 
+class _GateEngine extends FakeTunnelEngine {
+  final submitted = Completer<void>();
+  final verified = Completer<ProbeResult>();
+  @override
+  Future<ProbeResult> reload(String configJson, {String? probeConfigJson}) {
+    submitted.complete();
+    return verified.future;
+  }
+}
+
 void main() {
   late InMemoryCredentialStore store;
   late FakeVpnProvider provider;
@@ -343,6 +353,55 @@ void main() {
     manualController.dispose();
   });
 
+  for (final action in ['disable', 'disconnect', 'cancel', 'reject']) {
+    test('verified reload transaction handles $action during verification', () async {
+      final engine = _GateEngine()
+        ..probeResults = const [okProbe, timeoutProbe, timeoutProbe, timeoutProbe];
+      final controller = TunnelController(
+        provider: provider, engine: engine, store: store,
+        initialAutoSwitchEnabled: true, confirmDelay: Duration.zero,
+        findReplacementCandidates: ({required session, required excludeDcId,
+            required cooldowns, required ports, required excludeTunIp}) async =>
+          [(node: makeNode(dcId: 2, host: 'new.example.com'), siblings: <ServerNode>[])],
+      );
+      addTearDown(controller.dispose);
+      await controller.connect(session: testSession, node: makeNode());
+      final checking = controller.runHealthCheckForTest();
+      await engine.submitted.future;
+      expect(controller.snapshot.node?.dcId, 1);
+      if (action == 'disable') controller.updateAutoSwitch(enabled: false, intervalSeconds: 30);
+      if (action == 'disconnect') await controller.disconnect();
+      if (action == 'cancel') await controller.cancel();
+      engine.verified.complete(action == 'reject' ? timeoutProbe : okProbe);
+      await checking;
+      if (action == 'disconnect' || action == 'cancel') {
+        expect(controller.state, TunnelState.disconnected);
+        expect(engine.startedConfigs, hasLength(1));
+      } else {
+        expect(controller.state, TunnelState.connected);
+        expect(controller.node?.dcId, action == 'reject' ? 1 : 2);
+        expect(engine.stops, 0);
+      }
+    });
+  }
+
+  test('two timeouts followed by recovery keep the current tunnel even without candidates', () async {
+    final engine = FakeTunnelEngine(probeResults: const [okProbe, timeoutProbe, timeoutProbe, okProbe]);
+    final controller = TunnelController(
+      provider: provider, engine: engine, store: store,
+      initialAutoSwitchEnabled: true, confirmDelay: Duration.zero,
+      findReplacementCandidates: ({required session, required excludeDcId,
+          required cooldowns, required ports, required excludeTunIp}) async => [],
+    );
+    addTearDown(controller.dispose);
+    await controller.connect(session: testSession, node: makeNode());
+    await controller.runHealthCheckForTest();
+    expect(controller.state, TunnelState.connected);
+    expect(controller.probe?.ok, isTrue);
+    expect(engine.stops, 0);
+    expect(engine.reloadedConfigs, isEmpty);
+  });
+
   test('switchServer uses in-place reload when already connected', () async {
     final engine = FakeTunnelEngine(probeResults: const [okProbe, okProbe]);
     final controller = build(engine);
@@ -364,6 +423,7 @@ void main() {
       okProbe, // secondary confirmation succeeds -> NO switch!
       timeoutProbe, // next health check fails
       timeoutProbe, // confirmation also fails -> REAL traffic loss!
+      timeoutProbe, // active path still fails after search
       okProbe, // switched replacement probe passes
     ]);
     final backup = makeNode(dcId: 2, host: 'backup.example.com');
@@ -420,10 +480,13 @@ void main() {
       okProbe,
       timeoutProbe,
       timeoutProbe,
+      timeoutProbe,
       okProbe,
       timeoutProbe,
       timeoutProbe,
+      timeoutProbe,
       okProbe,
+      timeoutProbe,
       timeoutProbe,
       timeoutProbe,
       okProbe,
@@ -458,10 +521,11 @@ void main() {
     expect(controller.state, TunnelState.connected);
     expect(controller.activeHost, 'dc4.example.com');
 
-    // 4th confirmed failure trips circuit breaker -> stops cleanly with autoSwitchExhausted.
+    // The fourth failure pauses changes and leaves protected routes installed.
     await controller.runHealthCheckForTest();
-    expect(controller.state, TunnelState.error);
-    expect(controller.error?.code, AppErrorCode.autoSwitchExhausted);
+    expect(controller.state, TunnelState.connected);
+    expect(engine.stops, 0);
+    expect(engine.reloadedConfigs, hasLength(3));
     controller.dispose();
   });
 
@@ -495,7 +559,7 @@ void main() {
       okProbe, // initial connect
       timeoutProbe, // first health check
       timeoutProbe, // secondary confirmation
-      okProbe, // replacement connect after network recovery
+      okProbe, // original connection recovered
     ]);
     final controller = TunnelController(
       provider: provider,
@@ -539,9 +603,9 @@ void main() {
     for (var i = 0; i < 20 && controller.state != TunnelState.connected; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(finderCalls, greaterThanOrEqualTo(2));
+    expect(finderCalls, 1);
     expect(controller.state, TunnelState.connected);
-    expect(controller.activeHost, 'dc2.example.com');
+    expect(controller.activeHost, 'dc1.example.com');
     controller.dispose();
   });
 

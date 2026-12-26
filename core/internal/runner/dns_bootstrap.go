@@ -3,6 +3,8 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -20,11 +22,13 @@ const defaultDNSCacheTTL = 5 * time.Minute
 type cachedIPEntry struct {
 	ip        string
 	expiresAt time.Time
+	discardAt time.Time
 }
 
 var (
-	knownIPsMu sync.RWMutex
-	knownIPs   = make(map[string]cachedIPEntry)
+	knownIPsMu   sync.RWMutex
+	networkEpoch uint64
+	knownIPs     = make(map[string]cachedIPEntry)
 
 	// nowFunc, lookupIPv4, and lookupDoHIPv4 are overridable in unit tests.
 	nowFunc    = time.Now
@@ -50,9 +54,9 @@ var (
 	thisNetworkRange = netip.MustParsePrefix("0.0.0.0/8")
 
 	dohAResolvers = []string{
-		"https://cloudflare-dns.com/dns-query",
+		"https://1.0.0.1/dns-query",
 		"https://1.1.1.1/dns-query",
-		"https://dns.google/resolve",
+		"https://8.8.4.4/resolve",
 		"https://8.8.8.8/resolve",
 	}
 )
@@ -65,7 +69,7 @@ func isDisallowedResolvedIP(addr netip.Addr) bool {
 		return true
 	}
 	addr = addr.Unmap()
-	return fakeIPRange.Contains(addr) ||
+	return !addr.IsGlobalUnicast() || addr.As4()[0] >= 240 || fakeIPRange.Contains(addr) ||
 		cgnatRange.Contains(addr) ||
 		thisNetworkRange.Contains(addr) ||
 		addr.IsPrivate() ||
@@ -87,11 +91,24 @@ func RememberProxyIP(hostname, ip string) {
 		return
 	}
 	knownIPsMu.Lock()
+	rememberLocked(hostname, addr)
+	knownIPsMu.Unlock()
+}
+func rememberLocked(hostname string, addr netip.Addr) {
+	if _, ok := knownIPs[hostname]; !ok && len(knownIPs) >= 128 {
+		oldest := ""
+		for key, entry := range knownIPs {
+			if oldest == "" || entry.discardAt.Before(knownIPs[oldest].discardAt) {
+				oldest = key
+			}
+		}
+		delete(knownIPs, oldest)
+	}
 	knownIPs[hostname] = cachedIPEntry{
+		discardAt: nowFunc().Add(6 * time.Hour),
 		ip:        addr.Unmap().String(),
 		expiresAt: nowFunc().Add(defaultDNSCacheTTL),
 	}
-	knownIPsMu.Unlock()
 }
 
 // MarkProxyIPCacheStale expires TTLs after a network change so the next lookup
@@ -99,6 +116,7 @@ func RememberProxyIP(hostname, ip string) {
 // a fallback if the new network's DNS fails or poisons answers.
 func MarkProxyIPCacheStale() {
 	knownIPsMu.Lock()
+	networkEpoch++
 	for host, entry := range knownIPs {
 		entry.expiresAt = time.Time{}
 		knownIPs[host] = entry
@@ -112,7 +130,7 @@ func LastKnownProxyIP(hostname string) (string, bool) {
 	knownIPsMu.RLock()
 	entry, ok := knownIPs[hostname]
 	knownIPsMu.RUnlock()
-	if !ok {
+	if !ok || !nowFunc().Before(entry.discardAt) {
 		return "", false
 	}
 	return entry.ip, true
@@ -145,6 +163,7 @@ func freshCachedProxyIP(hostname string) (string, bool) {
 // ClearProxyIPCache clears the in-memory DNS cache (used in tests).
 func ClearProxyIPCache() {
 	knownIPsMu.Lock()
+	networkEpoch++
 	clear(knownIPs)
 	knownIPsMu.Unlock()
 }
@@ -187,11 +206,11 @@ func defaultDoHLookupIPv4(parent context.Context, host string) ([]netip.Addr, er
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
-				ch <- res{err: err}
+				ch <- res{err: fmt.Errorf("DoH HTTP %d", resp.StatusCode)}
 				return
 			}
 			var decoded dohJSONResponse
-			if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&decoded); err != nil || decoded.Status != 0 {
 				ch <- res{err: err}
 				return
 			}
@@ -220,28 +239,10 @@ func defaultDoHLookupIPv4(parent context.Context, host string) ([]netip.Addr, er
 	return nil, nil
 }
 
-func pickFirstPublicIPv4(ips []netip.Addr) (realIP netip.Addr, fallbackFake netip.Addr) {
-	for _, ip := range ips {
-		if !ip.Is4() {
-			continue
-		}
-		if !isDisallowedResolvedIP(ip) {
-			return ip.Unmap(), netip.Addr{}
-		}
-		if fakeIPRange.Contains(ip) && !fallbackFake.IsValid() {
-			fallbackFake = ip.Unmap()
-		}
-	}
-	return netip.Addr{}, fallbackFake
-}
-
-// ResolveHostIPv4 resolves one proxy hostname using the fresh in-memory TTL
-// cache first, then OS IPv4 lookup (filtering out fake-IP and private/sinkhole
-// addresses such as 10.10.34.36), then a bounded strict-TLS DoH fallback if OS
-// lookup failed or returned only disallowed addresses, and finally the last
-// known real IPv4 from cache.
+// Race strict DoH only when OS DNS is slow or did not return a usable IP.
+// A bounded stale answer is eligible only after both resolvers were tried.
 func ResolveHostIPv4(parent context.Context, host string, timeout time.Duration) string {
-	if host == "" {
+	if host == "" || parent.Err() != nil {
 		return ""
 	}
 	if _, err := netip.ParseAddr(host); err == nil {
@@ -250,50 +251,64 @@ func ResolveHostIPv4(parent context.Context, host string, timeout time.Duration)
 	if fresh, ok := freshCachedProxyIP(host); ok {
 		return fresh
 	}
+	knownIPsMu.RLock()
+	epoch := networkEpoch
+	knownIPsMu.RUnlock()
 	if timeout <= 0 {
 		timeout = 2500 * time.Millisecond
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-
-	var realIP, fallbackFake netip.Addr
-	osTimeout := timeout
-	if osTimeout > 1500*time.Millisecond {
-		osTimeout = 1500 * time.Millisecond
-	}
-	osCtx, osCancel := context.WithTimeout(ctx, osTimeout)
-	ips, err := lookupIPv4(osCtx, host)
-	osCancel()
-	if err == nil && len(ips) > 0 {
-		realIP, fallbackFake = pickFirstPublicIPv4(ips)
-	}
-	if realIP.IsValid() {
-		ipStr := realIP.String()
-		RememberProxyIP(host, ipStr)
-		return ipStr
-	}
-
-	// OS DNS failed or returned only fake-IP / sinkhole / private addresses.
-	// Prefer a previously cached real public IPv4 before risking a slow DoH
-	// call only when time allows; actually try stale cache first so offline or
-	// DoH-blocked networks stay snappy. Wait: if OS returned a sinkhole IP and
-	// we have no cache, try strict-TLS DoH when budget remains.
-	if cached, ok := LastKnownProxyIP(host); ok {
-		return cached
-	}
-	if lookupDoHIPv4 != nil && ctx.Err() == nil {
-		if dohIPs, dErr := lookupDoHIPv4(ctx, host); dErr == nil && len(dohIPs) > 0 {
-			if dohReal, _ := pickFirstPublicIPv4(dohIPs); dohReal.IsValid() {
-				ipStr := dohReal.String()
-				RememberProxyIP(host, ipStr)
-				return ipStr
+	answers := make(chan netip.Addr, 2)
+	lookup := func(fn func(context.Context, string) ([]netip.Addr, error)) {
+		if fn != nil {
+			if ips, err := fn(ctx, host); err == nil {
+				for _, ip := range ips {
+					if !isDisallowedResolvedIP(ip) {
+						answers <- ip
+						return
+					}
+				}
 			}
 		}
+		answers <- netip.Addr{}
 	}
-	if fallbackFake.IsValid() {
-		return fallbackFake.String()
+	go lookup(lookupIPv4)
+	timer := time.NewTimer(min(300*time.Millisecond, timeout/4))
+	defer timer.Stop()
+	doh := lookupDoHIPv4
+	started := false
+	startDoH := func() {
+		if !started {
+			started = true
+			go lookup(doh)
+		}
 	}
-	return ""
+	for remaining := 2; remaining > 0; {
+		select {
+		case ip := <-answers:
+			remaining--
+			if ip.IsValid() {
+				knownIPsMu.Lock()
+				defer knownIPsMu.Unlock()
+				if epoch != networkEpoch || parent.Err() != nil {
+					return ""
+				}
+				rememberLocked(host, ip)
+				return ip.String()
+			}
+			startDoH()
+		case <-timer.C:
+			startDoH()
+		case <-ctx.Done():
+			remaining = 0
+		}
+	}
+	if parent.Err() != nil {
+		return ""
+	}
+	cached, _ := LastKnownProxyIP(host)
+	return cached
 }
 
 // ResolveProxyHosts pre-resolves HTTP proxy outbound hostnames to IPv4
