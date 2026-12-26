@@ -96,7 +96,7 @@ final appVersionProvider = FutureProvider<String>((ref) async {
     final info = await PackageInfo.fromPlatform();
     return info.version;
   } catch (_) {
-    return '0.2.3';
+    return '0.2.4';
   }
 });
 
