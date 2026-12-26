@@ -140,6 +140,7 @@ class TunnelController {
 
   VpnProvider _provider;
   VpnProvider? _pendingProvider;
+  ProbeResult? _probeBeforeSwitch;
   VpnProvider get _target => _pendingProvider ?? _provider;
   VpnProviderId get serviceId => _provider.providerId;
   AuthSession? get connectedSession => _activeSession;
@@ -290,6 +291,10 @@ class TunnelController {
     _isCancelling = false;
     _phase = TunnelPhase.idle;
     if (_coreRunning && _connectedNode != null) {
+      if (_pendingProvider != null || _state == TunnelState.switching) {
+        _pendingProvider = null;
+        _probe = _probeBeforeSwitch;
+      }
       _state = TunnelState.connected;
       _node = _connectedNode;
       _error = null;
@@ -683,6 +688,7 @@ class TunnelController {
     }
     if (event.kind == 'status') {
       if (event.state == 'stopped' && ['manual', 'revoked'].contains(event.message)) {
+        _pendingProvider = null;
         _manualDisconnect = true;
         ++_opGen;
         _cancelHealthTimers();
@@ -705,6 +711,7 @@ class TunnelController {
       if (event.state == 'stopped' &&
           !_intentionalStop &&
           (_state == TunnelState.connected || _state == TunnelState.reconnecting || _state == TunnelState.switching)) {
+        _pendingProvider = null;
         final recovery = _connectedNode;
         final session = _activeSession;
         final eligible = event.message == 'unexpected_exit' && _autoSwitchEnabled &&
@@ -770,7 +777,7 @@ class TunnelController {
     List<ServerCandidate> fallbackCandidates = const <ServerCandidate>[],
   }) async {
     if (isBusy || node.locked || (_coreRunning && _connectedNode == null)) return;
-    if (service != null && service.providerId != session.providerId) return;
+    if ((service ?? _provider).providerId != session.providerId || !session.isActive) return;
     _pendingProvider = service != null && service.providerId != serviceId ? service : null;
     _engineRecoveryUsed = false;
     _manualDisconnect = false;
@@ -811,6 +818,7 @@ class TunnelController {
     required bool isAutoSwitch,
   }) async {
     if (!switching && _pendingProvider == null) _activeSession = session;
+    _probeBeforeSwitch = switching && !isAutoSwitch ? _probe : null;
     _activeOpIsAutoSwitch = isAutoSwitch;
     _state = switching ? TunnelState.switching : TunnelState.connecting;
     _phase = isAutoSwitch ? TunnelPhase.autoSwitching : TunnelPhase.resolving;
@@ -1053,6 +1061,7 @@ class TunnelController {
               _lastSwitchReason = 'traffic_lost';
             }
             _switchCommittedToEngine = false;
+            _probeBeforeSwitch = null;
             _provider = _target;
             _pendingProvider = null;
             _activeSession = session;
@@ -1153,6 +1162,7 @@ class TunnelController {
     if (gen != _opGen || _manualDisconnect) return;
     final foreign = _pendingProvider != null;
     _pendingProvider = null;
+    if (foreign && _connectedNode == null) _node = null;
     if (_coreRunning && _connectedNode != null && error.code != AppErrorCode.coreExited &&
         (foreign || (!isSessionFatal(error.code) && error.code != AppErrorCode.accountSuspended))) {
       if (error.code == AppErrorCode.coreUnavailable) {
@@ -1427,6 +1437,7 @@ class TunnelController {
   }
 
   void _fail(AppError error) {
+    _pendingProvider = null;
     _cancelHealthTimers();
     _autoSwitchInFlight = false;
     _activeOpIsAutoSwitch = false;

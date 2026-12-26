@@ -906,7 +906,7 @@ class _FastestSwitchState extends ConsumerState<_FastestSwitch> {
   @override
   void initState() {
     super.initState();
-    expiry = Timer.periodic(const Duration(seconds: 15), (_) => ref.invalidate(fastestProvider));
+    expiry = Timer.periodic(const Duration(seconds: 15), (_) => ref.invalidate(fasterAlternativeProvider));
   }
 
   @override
@@ -917,7 +917,7 @@ class _FastestSwitchState extends ConsumerState<_FastestSwitch> {
 
   @override
   Widget build(BuildContext context) {
-    final best = ref.watch(fastestProvider);
+    final best = ref.watch(fasterAlternativeProvider);
     final live = ref.watch(tunnelProvider);
     if (best == null || live.rttMs == null || best.ms >= live.rttMs! ||
         best.entry.node.hostname == live.activeHost) { return const SizedBox.shrink(); }

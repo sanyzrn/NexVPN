@@ -20,6 +20,20 @@ latency probing, autopilot, cache, and platform engines.
 > Firefox.
 > Licensed under GPL-3.0-or-later. See `THIRD_PARTY_NOTICES.md`.
 
+## Connection workflow
+
+Use Accounts to sign in independently to each service. Servers combines unlocked
+locations, with stars scoped to the account and service. Hold the ribbon on
+Connect to start or stop. A pending attempt can be cancelled with a tap.
+Fastest Switch compares fresh proxy RTT samples and rechecks the candidate
+and live path before staging a change. RTT measures latency, not bandwidth.
+Auto-switch remains a separate recovery policy for a failing path.
+
+The chart and Android notification measure payload bytes through the active
+proxy slot, including proxied DNS and active path checks. Direct LAN traffic,
+preflight checks and TLS framing are outside this meter. Totals follow the
+tunnel lifetime across verified reloads and may differ from provider billing.
+
 ## Visual identity
 
 The ribbon artwork is shared across the in-app header, Windows application/installer
@@ -83,12 +97,13 @@ runtime; otherwise the app looks next to the exe, then in `core/bin/`.
 stdin, automatically selects a collision-free IPv4 `/30` TUN address
 checking live Windows network adapters (including WSL/Hyper-V/VPNs) and the
 IPv4 routing table (`GetIpForwardTable`), and retries up to 5 candidate
-subnets if WinTUN reports an address collision. After startup it accepts
+subnets if WinTUN reports an address collision. Only RFC 1918 and shared IPv4\nspace are eligible. Exhaustion stops startup. Windows also picks a fresh\nIPv6 ULA subnet checked against local adapters. After startup it accepts
 commands:
 
 ```
 probe [host] [timeoutMs]
 probe_diag [host] [timeoutMs]
+traffic
 stop
 ```
 
@@ -202,9 +217,12 @@ Windscribe + Firefox test plan, Windows TUN safety checks, and evidence rules.
 
 ## CI
 
-`.github/workflows/build.yml` has a Windows job (core + Flutter + release
-artifact) and an Android job (AARs + APK). The Android job is untested and
-should be treated as unverified until run.
+The **NexVPN CI** check requires Go verification, Flutter analysis/tests,
+Windows packaging and Android packaging. To enforce it, an administrator
+can import [the branch ruleset](docs/main-ci.ruleset.json) in repository
+Settings → Rules → Rulesets, or add this check to the existing main rule.
+Only main is targeted. Tag and signing workflows remain separate.
+Check that the rule is active before relying on merge enforcement.
 
 ## Signed test releases and in-app updates
 

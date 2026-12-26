@@ -330,6 +330,8 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
         if (reason != 'lost') {
           unawaited(ref.read(authProvider.notifier).refreshIfStale());
           unawaited(ref.read(serversStateProvider.notifier).refreshIfStale());
+          unawaited(ref.read(otherAuthProvider.notifier).refreshIfStale());
+          unawaited(ref.read(otherServersProvider.notifier).refreshIfStale());
         }
       },
       logger: ref.watch(loggerProvider),
@@ -359,6 +361,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       if (prev?.proxyPortMode != next.proxyPortMode) {
         _intent++;
         controller.updatePortMode(next.proxyPortMode);
+        ref.read(otherLatencyProvider.notifier).markAllStale();
         ref.read(latencyProvider.notifier).markAllStale();
       }
       if (prev?.autoSwitchEnabled != next.autoSwitchEnabled ||
@@ -641,9 +644,9 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     if (_usingSecondary) unawaited(cancel());
   }
 
-  Future<bool> connectEntry(CatalogEntry entry) async {
+  Future<bool> connectEntry(CatalogEntry entry, {bool exactHost = false}) async {
     if (controller.isBusy || _usingSecondary) return false;
-    final secondary = entry.service != ref.read(activeProviderIdProvider);
+    final secondary = entry.service != ref.read(vpnProviderProvider).providerId;
     final service = ref.read(secondary ? otherVpnProvider : vpnProviderProvider);
     final session = ref.read(secondary ? otherAuthProvider : authProvider).session;
     if (session == null || !session.isActive || session.accountKey != entry.account ||
@@ -655,7 +658,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
     ++_intent;
     _usingSecondary = secondary;
     try {
-      await controller.connect(service: service, session: session, node: selected, siblings: group);
+      await controller.connect(service: service, session: session, node: selected, siblings: exactHost ? const [] : group);
       return !_disposed && controller.state == TunnelState.connected &&
           controller.error == null && controller.serviceId == entry.service &&
           controller.node?.dcId == selected.dcId;
@@ -666,7 +669,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
 
   Future<bool> fastestSwitch() async {
     final current = controller.snapshot;
-    final best = ref.read(fastestProvider);
+    final best = ref.read(fasterAlternativeProvider);
     if (best == null || current.state != TunnelState.connected || current.rttMs == null ||
         best.ms >= current.rttMs! || current.activeHost == best.entry.node.hostname) { return false; }
     final intent = ++_intent;
@@ -694,7 +697,7 @@ class TunnelNotifier extends Notifier<TunnelSnapshot> {
       if (hit.state != HostLatencyState.reachable || (hit.rttMs ?? 0) <= 0 || !hit.isFresh()) return false;
       final live = await controller.probeNow(detailed: false);
       if (cancelled() || live?.ok != true || (live?.rttMs ?? 0) <= hit.rttMs!) return false;
-      return await connectEntry(best.entry);
+      return await connectEntry(best.entry, exactHost: true);
     } catch (_) {
       return false;
     }

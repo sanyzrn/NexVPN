@@ -274,6 +274,24 @@ void main() {
     expect(engine.stops, 0);
   });
 
+  test('Fastest Switch rechecks both paths and reloads without stopping', () async {
+    final current = _node(dcId: 1, cc: 'DE', host: 'initial.example.com', port: 443);
+    final next = _node(dcId: 2, cc: 'NL', host: 'next.example.com', port: 2499);
+    final engine = FakeTunnelEngine();
+    final prober = _RecordingProber({'initial.example.com:443': 42, 'next.example.com:2499': 15});
+    final container = await _container(nodes: [current, next], prober: prober, engine: engine);
+    addTearDown(container.dispose);
+    final tunnel = container.read(tunnelProvider.notifier);
+    await tunnel.connect(current);
+    await container.read(latencyProvider.notifier).measureDatacenters([current, next]);
+    expect(container.read(fasterAlternativeProvider)?.entry.node.hostname, next.hostname);
+    expect(await tunnel.fastestSwitch(), isTrue);
+    expect(container.read(tunnelProvider).activeHost, next.hostname);
+    expect(engine.reloadedConfigs, hasLength(1));
+    expect(engine.stops, 0);
+    expect(container.read(fasterAlternativeProvider), isNull);
+  });
+
   test('Autopilot probes each server on its own port and picks the fastest reachable', () async {
     final slow443 = _node(dcId: 1, cc: 'DE', host: 'only443.example.com', port: 443);
     final fast2499 = _node(dcId: 2, cc: 'NL', host: 'fast2499.example.com', port: 2499);

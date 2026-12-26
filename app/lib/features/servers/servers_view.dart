@@ -158,13 +158,18 @@ class _ServersViewState extends ConsumerState<ServersView> {
     }
   }
 
-  Future<void> _useBestLocation() async {
+  Future<void> _useBestLocation(ServerNode? displayed) async {
     if (_bestBusy) return;
     final l = AppLocalizations.of(context);
     if (ref.read(catalogProvider).isEmpty) return;
     setState(() => _bestBusy = true);
     try {
-      final ok = await ref.read(tunnelProvider.notifier).connectAutopilot();
+      final tunnel = ref.read(tunnelProvider.notifier);
+      final match = ref.read(catalogProvider).where((e) => e.id == displayed?.dcId &&
+          e.node.hostname == displayed?.hostname && e.node.port == displayed?.port).firstOrNull;
+      final ok = match != null
+          ? await tunnel.connectEntry(match)
+          : !_favoritesOnly && await tunnel.connectAutopilot();
       if (!mounted) return;
       final result = ref.read(tunnelProvider);
       if (ok && result.error == null) {
@@ -288,7 +293,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
     // locations; Pro sees all unlocked locations — no redundant filter tabs).
     final unlockedNodes = [for (final e in catalogEntries)
       if (!_favoritesOnly || favorites.contains(e.favoriteKey)) e.display];
-    final active = ref.watch(activeProviderIdProvider);
+    final active = ref.watch(vpnProviderProvider).providerId;
     final activeDcId = tunnel.state == TunnelState.connected ||
             tunnel.state == TunnelState.switching ||
             tunnel.state == TunnelState.reconnecting
@@ -362,7 +367,7 @@ class _ServersViewState extends ConsumerState<ServersView> {
                 isActive: isBestActive,
                 isSweeping: latency.sweeping,
                 isBusy: _bestBusy,
-                onTap: isBestActive ? widget.onConnected : _useBestLocation,
+                onTap: isBestActive ? widget.onConnected : () => _useBestLocation(bestLocation.node),
               ),
               const SizedBox(height: 10),
               TextField(

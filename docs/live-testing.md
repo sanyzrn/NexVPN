@@ -72,7 +72,7 @@ Android:
        wait for a failed health check).
 9. [ ] Disconnect restores routes/connectivity; the other VPN's adapter is
        unchanged.
-10. [ ] Sign out disconnects the tunnel and clears that provider's stored
+10. [ ] Sign out of the active account disconnects the tunnel and clears its stored
         session, proxy credentials, and cached servers.
 11. [ ] Switch to the other provider and back: each provider keeps its own
         account state and credentials; no cross-provider overwrite.
@@ -135,8 +135,14 @@ device to check isolation:
 
 Coordination rules:
 
-- Only one tunnel per device at a time. Stop a provider tunnel before testing
-  the other on that device.
+- Keep one tunnel per device. Switch providers without manual disconnect.
+  Reject a staged change and confirm the old route, account and counters survive.
+  Signing out of the inactive service must leave the live route untouched.
+- Verify short taps do nothing, a hold acts once and cancellation works. Star
+  a location, restart, and verify filtering and account isolation.
+- Compare download/upload directions during transfers and idle periods. Check
+  the Android notification while backgrounded. Verify a new session resets
+  totals and a live handoff preserves them.
 - Between windows, save a fresh route/IP/DNS capture and note any unexpected
   state before continuing.
 - Record: timestamp, build SHA/commit, account type, selected server + port,

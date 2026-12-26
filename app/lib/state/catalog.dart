@@ -94,14 +94,23 @@ RankedServer? rankServers(
   return best;
 }
 
-final fastestProvider = Provider<RankedServer?>((ref) {
-  final active = ref.watch(activeProviderIdProvider);
+final fastestProvider = Provider<RankedServer?>((ref) => _rank(ref));
+final fasterAlternativeProvider = Provider<RankedServer?>((ref) {
+  final tunnel = ref.watch(tunnelProvider);
+  final best = _rank(ref, exclude: tunnel.activeHost);
+  if (best == null || best.ms >= (tunnel.rttMs ?? 0)) return null;
+  return best;
+});
+
+RankedServer? _rank(Ref ref, {String? exclude}) {
+  final active = ref.watch(vpnProviderProvider).providerId;
   final primary = ref.watch(latencyProvider);
   final secondary = ref.watch(otherLatencyProvider);
   final mode = ref.watch(settingsProvider.select((s) => s.proxyPortMode));
   final service = ref.watch(vpnProviderProvider);
   final other = ref.watch(otherVpnProvider);
   return rankServers(ref.watch(catalogProvider), (entry) {
+    if (entry.node.hostname == exclude) return null;
     final local = entry.service == active;
     final sample = (local ? primary : secondary).byHost[entry.node.hostname];
     if (sample == null ||
@@ -112,7 +121,7 @@ final fastestProvider = Provider<RankedServer?>((ref) {
     }
     return sample;
   });
-});
+}
 
 class Favorites extends Notifier<Set<String>> {
   static const key = 'favorite_locations_v1';

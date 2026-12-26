@@ -444,9 +444,17 @@ void main() {
     expect(find.text('Germany'), findsNothing);
     expect(find.textContaining('fra ·'), findsOneWidget);
     expect(find.textContaining('otp ·'), findsOneWidget);
-    final afterRo = tester.getTopLeft(find.byKey(const ValueKey('latency-dc-1'))).dy;
-    final afterDe = tester.getTopLeft(find.byKey(const ValueKey('latency-dc-2'))).dy;
+    final afterRo = tester.getTopLeft(find.textContaining('otp ·')).dy;
+    final afterDe = tester.getTopLeft(find.textContaining('fra ·')).dy;
     expect(afterDe, lessThan(afterRo));
+
+    await tester.tap(find.byTooltip('Add favorite').first);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Favorites'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('fra ·'), findsOneWidget);
+    expect(find.textContaining('otp ·'), findsNothing);
+    expect(find.byTooltip('Remove favorite'), findsOneWidget);
   });
 
   testWidgets('redesigned home places info at top, connect button at bottom, and exposes port/auto-switch without overflow', (tester) async {

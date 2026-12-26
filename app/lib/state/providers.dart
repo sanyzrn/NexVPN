@@ -102,7 +102,7 @@ final appVersionProvider = FutureProvider<String>((ref) async {
 
 /// The other account can refresh and sign in without touching the live route.
 final otherVpnProvider = Provider<VpnProvider>((ref) {
-  return ref.watch(activeProviderIdProvider) == VpnProviderId.windscribe
+  return ref.watch(vpnProviderProvider).providerId == VpnProviderId.windscribe
       ? ref.watch(firefoxProviderProvider)
       : ref.watch(windscribeProviderProvider);
 });
